@@ -5,6 +5,10 @@ Goal: one network that replaces the whole PID chain (sticks -> 4 motors).
 
 Setup once: `uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python numpy pandas torch gymnasium stable-baselines3 matplotlib`
 
+Physics simulator ([gym-pybullet-drones](https://github.com/utiasDSL/gym-pybullet-drones), MIT), pinned to the scanned commit:
+`CFLAGS="-Dfdopen=fdopen" uv pip install --python .venv/bin/python pybullet transforms3d scipy "gym-pybullet-drones @ git+https://github.com/utiasDSL/gym-pybullet-drones@8d9fb0eeac092b600cd6c646f6301a4d3e31d47d" --no-deps`
+(the `CFLAGS` is only needed on Apple Silicon Macs, where pybullet builds from source). Our StampFly changes live in our own files, not in theirs.
+
 ## Simulator
 
 - `sim.py`: height, battery, wandering air (fitted: the simulated PID holds height like the real one, ~7 cm), hits,

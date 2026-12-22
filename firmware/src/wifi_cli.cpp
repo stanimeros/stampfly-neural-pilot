@@ -12,6 +12,7 @@
 //   flow [reset]   -> floor sensor live, one JSON line (reset zeroes the distance moved)
 //   motors [duty]  -> PROPS OFF: each motor alone at duty (0.3) for 2 s: battery sag, current, vibration
 //   motors rr [duty] -> PROPS OFF: only that motor, 5 times 2 s on, 2 s off (fr, fl, rr, rl)
+//   thrust rr props [max] -> PROPS ON, strapped to a scale: that motor (or all) at duty 0.1 ... max (0.8), 6 s each
 //   ota <bytes>    -> "OTA READY", then send the image; "ok, rebooting" or "error: ..." (old firmware stays)
 // From the Mac: tools/pull_blackbox.py, tools/flash_wifi.py (pio run -e ota -t upload), or by hand: nc stampfly.local 23
 #include "wifi_cli.hpp"
@@ -116,13 +117,66 @@ static void motors(float duty, int only) {  // only: one motor, 5 times 2 s on /
     Client.print("end\n");
 }
 
+// Thrust test, PROPS ON, drone strapped upside down to a heavy block on a kitchen scale: motor `m` (4 = all four)
+// at duty 0.1, 0.2 ... up to `max`, each held 6 s with 3 s off in between. You read the scale while it holds;
+// the line printed gives the duty, battery voltage under load and current, so thrust can be fitted against duty x volts.
+// Stops at once on any key, a lost connection, a mode change or a jolt (the drone coming loose).
+static void thrust(int m, float max) {
+    const char *name[5] = {"FR", "FL", "RR", "RL", "ALL"};
+    max = constrain(max, 0.1f, 0.8f);
+    link_log('W', "thrust test %s up to %.0f%%: PROPS ON, drone strapped down", name[m], max * 100);
+    Client.printf("thrust test %s, props on, up to duty %.2f. Starts in 5 s: press Enter to stop at any time.\n", name[m], max);
+    while (Client.available()) Client.read();
+    const char *why = NULL;
+    float g = 1.0f;  // accel size smoothed over ~50 ms, so prop vibration alone does not stop the test
+    auto wait = [&](uint32_t ms, bool on) {  // false: stopped
+        for (uint32_t t0 = millis(); millis() - t0 < ms; delay(5)) {
+            g += 0.1f * (sqrtf(Accel_x * Accel_x + Accel_y * Accel_y + Accel_z * Accel_z) - g);
+            if (!Client.connected()) why = "connection lost";
+            else if (Client.available()) why = "stopped by you";
+            else if (Mode != PARKING_MODE) why = "mode change";
+            else if (on && fabsf(g - 1.0f) > 0.5f) why = "jolt: is it strapped down?";
+            if (why) return false;
+        }
+        return true;
+    };
+    if (wait(5000, false)) {
+        Client.printf("duty  vbat_V  I_ch1_A  I_ch2_A  I_ch3_A   (write the scale reading next to each line)\n");
+        for (int s = 1; s * 0.1f <= max + 1e-4f; s++) {
+            const float duty = s * 0.1f;
+            Client.printf("%.2f  spinning, read the scale...\n", duty);
+            Motor_test_duty = duty;
+            Motor_test      = m;
+            if (!wait(2000, true)) break;  // spin up, scale settles
+            double n = 0, sv = 0, si[3] = {0, 0, 0};
+            bool ok = true;
+            for (uint32_t t0 = millis(); millis() - t0 < 4000;) {
+                n++, sv += Voltage;
+                for (int c = 0; c < 3; c++) si[c] += Current_a[c];
+                if (!(ok = wait(20, true))) break;
+            }
+            Motor_test = -1;
+            if (!ok) break;
+            Client.printf("%.2f  %6.3f  %7.3f  %7.3f  %7.3f\n", duty, sv / n, si[0] / n, si[1] / n, si[2] / n);
+            if (!wait(3000, false)) break;
+        }
+    }
+    Motor_test = -1;
+    if (why) {
+        Client.printf("stopped: %s\n", why);
+        link_log('W', "thrust test stopped: %s", why);
+    }
+    while (Client.available()) Client.read();
+    Client.print("end\n");
+}
+
 static void run(char *line) {
     char whole[sizeof(Line)];
     strcpy(whole, line);
     char *cmd = strtok(line, " \t"), *arg = strtok(NULL, " \t");
     if (!cmd) return;
     if (!strcmp(cmd, "help")) {
-        Client.print("version | bb | bb get <seq> | bb erase | mem | flow [reset] | motors [fr|fl|rr|rl] [duty] (props off!) | ota <bytes>\nend\n");
+        Client.print("version | bb | bb get <seq> | bb erase | mem | flow [reset] | motors [fr|fl|rr|rl] [duty] (props off!) | thrust fr|fl|rr|rl|all props [max] (props on, strapped!) | ota <bytes>\nend\n");
     } else if (!strcmp(cmd, "version")) {
         Client.printf("StampFly %s\nend\n", FW_VERSION);
     } else if (Mode != PARKING_MODE) {
@@ -134,6 +188,16 @@ static void run(char *line) {
         for (int i = 0; arg && i < 4; i++)
             if (!strcasecmp(arg, name[i])) only = i;
         motors(only >= 0 ? (duty ? atof(duty) : 0.3f) : arg ? atof(arg) : 0.3f, only);
+    } else if (!strcmp(cmd, "thrust")) {
+        const char *props = strtok(NULL, " \t"), *max = strtok(NULL, " \t");
+        const char *name[5] = {"fr", "fl", "rr", "rl", "all"};
+        int m = -1;
+        for (int i = 0; arg && i < 5; i++)
+            if (!strcasecmp(arg, name[i])) m = i;
+        if (m < 0 || !props || strcmp(props, "props"))
+            Client.print("error: thrust fr|fl|rr|rl|all props [max duty, 0.8] (props on, drone strapped down)\n");
+        else
+            thrust(m, max ? atof(max) : 0.8f);
     } else if (!strcmp(cmd, "ota") && arg) {
         ota(strtoul(arg, NULL, 10));
     } else {
