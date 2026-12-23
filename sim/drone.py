@@ -22,21 +22,29 @@ from sim.height import G, hover_duty
 
 LOOP_HZ = 1 / height.DT
 SUB = 3                         # physics substeps per loop
-A_ROLL, A_PITCH = 500.0, 350.0  # rad/s^2 per unit mixer duty difference (bursts v4/5, v4/6: roll 415/576, pitch 350/352)
+# rad/s^2 per unit mixer duty difference. Bursts v4/5, v4/6 gave roll 415/576, pitch 350/352 (was 500 / 350); the v11
+# test flights' steps, replayed with the firmware's own estimators (check_test_flight.py), fit 0.8 x: 400 / 280. Pitch 350
+# fits the thrust steps better, but only because pitch then wobbles in hover (sd 1.7 deg, real 0.4-0.7): not real
+A_ROLL, A_PITCH = 400.0, 280.0
 A_YAW = 129.0                   # burst v4/6 (turn 70 deg/s, R2 0.74)
-K_FLAP, H_DRAG = 140.0, 0.5   # restoring tilt push per m/s of sideways speed (rad/s^2 per m/s; fitted on v4/6: the drone reaches ~55% of the stick's tilt), body drag (1/s)
+# restoring tilt push per m/s of sideways speed (rad/s^2 per m/s), body drag (1/s). K_FLAP was 140 (fitted on v4/6 with
+# the true tilt as the PID's input); with the firmware's attitude filter in the loop the v11 test steps fit 35-50
+K_FLAP, H_DRAG = 50.0, 0.5
 GYRO_NOISE = np.radians(0.7)  # rad/s, small: the real gyro is smooth (sample-to-sample corr 0.97 at 168 Hz in the bursts);
                                # the real 8-11 deg/s jitter is real wobble -> ROT_NOISE
-ROT_NOISE = np.array([120.0, 120.0, 30.0])  # rad/s^2 turbulence on p, q, r: fitted on v4/6-7 (real p/q/r jitter 12/20/12 deg/s)
+# rad/s^2 turbulence on p, q, r. Was 120 / 120 / 30, fitted on v4/6-7 (real p/q/r jitter 12/20/12 deg/s); fw 0.11.11 flies
+# much steadier (v11 thrust steps: roll / pitch sd 0.3-0.5 deg), which 0.4 x that fits
+ROT_NOISE = np.array([48.0, 48.0, 12.0])
 STICK_TILT_SCALE, STICK_EXPO = 0.32, 0.5
 STICK_PITCH_SIGN = -1.0  # rc.hpp
 YAW_TURN_RATE, YAW_HOLD_KP, YAW_HOLD_MAX = np.radians(90), 2.0, np.radians(60)
 MAX_TILT_REF = np.radians(30)
 TILT_CRASH = np.radians(60)     # mission.cpp kills the motors past this
-# Extra delay between a command and the motors, in loops, beyond the one loop above. 0 for the PID (it matches the
-# black box without it). The pilot network needs it: on the real drone (fw 0.7.1, flights 8-9) h4 rocked at ~5 Hz,
+# Extra delay between a command and the motors, in loops, beyond the one loop above: 2 (6 ms; ESC and motor driver)
+# by default, fitted on the v11 test flights' thrust steps (1 or 3 loops: 6x / 4x the error of 2). The pilot network needs it: on the real drone (fw 0.7.1, flights 8-9) h4 rocked at ~5 Hz,
 # +-10 deg within 0.7 s, which this sim reproduces with 12-18 ms extra (its output is applied a loop late, plus ESC,
 # IMU and attitude filter delays the PID never showed). Training draws each drone's delay and motor lag at random.
+DELAY_LOOPS = 2
 MAX_DELAY_LOOPS = 12
 # The real loop stops while it reads the height sensor: 8 ms every 50 ms, 12.6 ms every third time (front sensor too;
 # black box loop_max_us, v6 flight 6). Meanwhile the motors hold and nothing new is measured, for the PID as well. With
@@ -187,11 +195,12 @@ class Sim3D(height.Sim):
         self.bias_r[m] = self._u(-1, 1, m, 0)
         self.k_mot[m] = self.rng.uniform(0.94, 1.06, (k, 4)) if self.randomize else 1.0
         self.rot_tau[m] = self._u(0.015, 0.04, m, 0.025)  # motor lag for the differences (fitted ~20 ms + delay)
-        # delay_range = (lo, hi) loops of extra delay, set by whoever runs the sim (default none); slow motors with it
+        # delay_range = (lo, hi) loops of extra delay, set by whoever runs the sim (default the fitted 2); with randomize,
+        # slower motors too
         self.blind[m] = self.rng.uniform(*BLIND, k) if self.randomize else np.mean(BLIND)
-        lo, hi = getattr(self, "delay_range", (0, 0))
+        lo, hi = getattr(self, "delay_range", (DELAY_LOOPS, DELAY_LOOPS))
         self.delay[m] = self.rng.integers(lo, hi + 1, k)
-        if hi > 0:
+        if hi > 0 and self.randomize:
             self.rot_tau[m] = self.rng.uniform(0.015, 0.05, k)
         lo, hi = getattr(self, "lag_range", (0.0, 0.0))
         lag = self.rng.uniform(lo, hi, k) * LOOP_HZ if hi > 0 else np.zeros(k)
@@ -320,6 +329,15 @@ class Sim3D(height.Sim):
         self.roll_m = self.roll + self.off_r + self.rng.normal(0, np.radians(0.2), self.n) * k
         self.pitch_m = self.pitch + self.off_p + self.rng.normal(0, np.radians(0.2), self.n) * k
         self.yaw_m = self.yaw
+        if getattr(self, "fw_ahrs", None) is not None:  # the firmware's own attitude estimate (firmware_ahrs.py)
+            # specific force the accelerometer feels (g): in the air drag and air pushes sideways, the motors along the
+            # body; on the floor gravity
+            gnd = getattr(self, "floor", False) & self.on_ground
+            f_fwd = np.where(gnd, np.sin(self.pitch), (-H_DRAG * self.u + self.air_xy[:, 0]) / G)
+            f_right = np.where(gnd, -np.sin(self.roll), (-H_DRAG * self.v + self.air_xy[:, 1]) / G)
+            f_up = np.where(gnd, np.cos(self.roll) * np.cos(self.pitch), thrust)
+            r_est, p_est, y_est = self.fw_ahrs.step(self.p_m, self.q_m, self.r_m, f_fwd, f_right, f_up, 1 / LOOP_HZ, ~paused)
+            self.roll_m, self.pitch_m, self.yaw_m = r_est + self.off_r, p_est + self.off_p, y_est
         self.vmeas = v + self.rng.normal(0, 0.01, self.n)
         self.hpos = (self.hpos + 1) % len(self.hbuf)
         self.hbuf[self.hpos, :, 0], self.hbuf[self.hpos, :, 1] = self.z_est, self.vz_est_n
@@ -328,6 +346,9 @@ class Sim3D(height.Sim):
         self.vz_est_n = self.hbuf[(self.hpos - self.lag_v) % len(self.hbuf), i, 1]
         if getattr(self, "surfaces", False):
             self._surfaces(1 / LOOP_HZ)
+        if getattr(self, "fw_alt", None) is not None:  # the firmware's own estimate (firmware_alt.py) instead of the lags
+            seen = self.z + (self.surf_err if getattr(self, "surfaces", False) else 0.0)
+            self.z_est, self.vz_est_n = self.fw_alt.step(seen, self.acc, 1 / LOOP_HZ, ~paused)
         self.acc_m = self.acc.copy()
         for a, x in before.items():
             getattr(self, a)[paused] = x[paused]

@@ -9,7 +9,8 @@ Physics:
     on the same logged flights (fit 2026-12-15: real PID hold 7.1 cm, sim 7 cm).
 Measured from the black box: the drone hovers at the firmware's hover_duty(V) (duty x V = 2.40 at 3.9 V up to
 2.51 at 3.4 V, within 1% on every v3 flight), so u_hover(V) = hover_duty(V) * V, randomised +-6%.
-Not identifiable from the logs (closed-loop data): ex, tau, drag -- randomised over plausible ranges.
+Not identifiable from the hover logs (closed-loop data): ex, tau, drag -- randomised over plausible ranges. ex since
+fitted on the v11 test flights' thrust steps (sim/check_test_flight.py): 1.0.
 
 Pilot model: the up/down button (stick_z in -1..1) for 0.3-3 s at a time, and a battery between 3.5 and 4.15 V that sags
 under load.
@@ -23,7 +24,9 @@ G = 9.81
 DT = 1 / 330  # one control loop: the drone's real rate (black box: 329-339 Hz)
 PILOT_VZ = 0.4            # m/s at full button (PILOT_VZ_MPS)
 HIT_EVERY = 6.0          # s, mean time between hits (kicks / brief thrust loss), randomised drones only
-AIR_SD, AIR_TAU = 0.25, 1.0  # m/s^2, s: wandering vertical air, fitted to the real PID hold (7.1 cm)
+# m/s^2, s: wandering vertical air. Was 0.25, fitted to the real PID hold of the old firmware (7.1 cm) with ex 1.8; with
+# ex 1.0, 2 loops of motor delay and the firmware's estimators, the 0.11.11 hover (alt sd 1.5-2.3 cm over 4.4 s) fits 0.07
+AIR_SD, AIR_TAU = 0.07, 1.0
 Z_MIN, Z_MAX = 0.35, 1.2  # the pilot does not press down below / up above (firmware: ALT_REF_CAP)
 
 
@@ -52,7 +55,7 @@ class Sim:
         self.vz[m] = 0
         self.t[m] = 0
         self.u_h[m] = self._u(0.94, 1.06, m, 1)  # scale on hover_duty(V) * V
-        self.ex[m] = self._u(1.3, 2.2, m, 1.8)
+        self.ex[m] = self._u(0.8, 1.3, m, 1.0)  # v11 test flights: thrust steps fit 1.0 (with 2 loops of motor delay)
         self.tau[m] = self._u(0.02, 0.07, m, 0.035)
         self.drag[m] = self._u(0.1, 0.8, m, 0.4)
         self.r_bat[m] = self._u(0.1, 0.35, m, 0.2)  # V of sag per unit duty above hover

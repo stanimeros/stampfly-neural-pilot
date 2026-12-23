@@ -17,6 +17,8 @@ import pandas as pd
 from pid import firmware_pid as P
 from sim import drone as S
 from sim.fit_test_flight import parts
+from sim.firmware_alt import FirmwareAlt
+from sim.firmware_ahrs import FirmwareAhrs
 
 # Same as TEST_PLAN in firmware/src/mission.cpp: (amplitude, phase s, cycles)
 PLAN = {"thrust": (0.10, 0.3, 6), "roll": (0.16, 0.3, 4), "pitch": (0.16, 0.3, 4), "turn": (0.5, 0.5, 3)}
@@ -46,17 +48,31 @@ def average_step(t, y, starts_up, starts_down):
     return [m[int(ms / 5)] for ms in AT_MS], np.std(rows, 0)[[int(ms / 5) for ms in AT_MS]] / np.sqrt(len(rows))
 
 
-def simulate(part, t0, t1, real, n=8):
+def simulate(part, t0, t1, real, n=8, fw_alt=True, fw_ahrs=True, over=None, alt_kw=None, ahrs_kw=None):
     """The simulated drone flying this part, from 1 s before it: times and the measured channels."""
     amp, phase, cycles = PLAN[part]
     start = t0 - 1.0
     seg = real[(real.t >= start) & (real.t <= t1)]
     s = S.Sim3D(n, 1, randomize=False)
     s.hold.on = "hold" in seg and bool(seg.hold.any())
+    if fw_ahrs:  # the PID holds the firmware's attitude estimate, and the black box logs it
+        s.roll[:], s.pitch[:] = np.radians(seg.roll.iloc[0]), np.radians(seg.pitch.iloc[0])
+        s.yaw[:] = np.radians(seg.yaw.iloc[0])
+        s.fw_ahrs = FirmwareAhrs(n, s.rng, **(ahrs_kw or {}))
+        s.fw_ahrs.reset(np.ones(n, bool), s.roll, s.pitch, s.yaw)
+        s.roll_m[:], s.pitch_m[:], s.yaw_m[:] = s.roll, s.pitch, s.yaw
+    for k, v in (over or {}).items():  # sim numbers to try instead (fitting): e.g. ex, delay (extra loops), A_r, rot_tau
+        if isinstance(getattr(s, k, None), np.ndarray):
+            getattr(s, k)[:] = v
+        else:
+            setattr(s, k, v)
     s.z[:] = s.z_est[:] = seg.alt.iloc[0]
     s.stick_left[:] = s.xy_left[:] = 1e9
     s.v_oc[:] = seg.vbat.iloc[0] + 0.08
     s.vz[:] = s.vz_est[:] = seg.vz.iloc[0]  # the real drone may still be climbing to its hop height
+    if fw_alt:  # the PID flies on the firmware's height estimate, and the black box logs that estimate
+        s.fw_alt = FirmwareAlt(n, s.rng, **(alt_kw or {}))
+        s.fw_alt.reset(np.ones(n, bool), seg.alt.iloc[0], seg.vz.iloc[0])
     c = P.FirmwarePID3D(n)
     c.reset(np.ones(n, bool), s)
     c.height.alt_ref[:] = seg.alt_ref.iloc[0]
@@ -75,7 +91,8 @@ def simulate(part, t0, t1, real, n=8):
         if part == "thrust":  # flight_control.cpp: Thrust_command += Test_step * Thrust0 * V, after the +-15% clamp
             td = td + w * S.hover_duty(s.v_oc - 0.08)
         s.step4(c.attitude(s, td))
-        out.append(np.c_[np.full(n, t), np.degrees(s.roll), np.degrees(s.pitch), np.degrees(s.yaw), s.z])
+        # what the black box logs: the estimates (roll_m.. and z_est), not the true values
+        out.append(np.c_[np.full(n, t), np.degrees(s.roll_m), np.degrees(s.pitch_m), np.degrees(s.yaw_m), s.z_est])
     o = np.array(out)  # T x n x 5
     return o[:, 0, 0], o[:, :, 1].mean(1), o[:, :, 2].mean(1), o[:, :, 3].mean(1), o[:, :, 4].mean(1)
 

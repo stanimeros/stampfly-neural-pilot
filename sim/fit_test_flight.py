@@ -21,7 +21,7 @@ from sim import drone
 MOTORS = ["m_fr", "m_fl", "m_rr", "m_rl"]
 SIGNS = {"roll": (-1, 1, -1, 1), "pitch": (1, 1, -1, -1), "turn": (1, -1, -1, 1)}  # fr, fl, rr, rl
 RATE = {"roll": "p", "pitch": "q", "turn": "r"}
-NOW = {"ex": "1.3-2.2 (1.8)", "tau": "20-70 ms (35)", "roll": f"{drone.A_ROLL:.0f}", "pitch": f"{drone.A_PITCH:.0f}",
+NOW = {"ex": "0.8-1.3 (1.0)", "tau": "20-70 ms (35)", "roll": f"{drone.A_ROLL:.0f}", "pitch": f"{drone.A_PITCH:.0f}",
        "turn": f"{drone.A_YAW:.0f}", "rot_tau": "15-40 ms (25)"}
 
 
