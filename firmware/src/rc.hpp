@@ -69,7 +69,6 @@ void rc_init(void);
 void rc_demo(void);
 void rc_end(void);
 uint8_t rc_isconnected(void);
-uint8_t telemetry_send(uint8_t* data, uint16_t datalen);
 void send_peer_info(void);
 void link_log(char level, const char* fmt, ...);
 

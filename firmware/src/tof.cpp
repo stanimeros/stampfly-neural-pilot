@@ -57,7 +57,6 @@ void tof_init(void) {
     ToF_front->comms_speed_khz   = 400;
     ToF_front->i2c_slave_address = 0x29;
 
-    // USBSerial.printf("#tof_i2c_init_status:%d\r\n",vl53lx_i2c_init());
 
     // ToF Pin Initialize
     pinMode(XSHUT_BOTTOM, OUTPUT);
@@ -132,12 +131,8 @@ int16_t tof_range_get(VL53LX_DEV dev) {
     VL53LX_MultiRangingData_t MultiRangingData;
     VL53LX_MultiRangingData_t *pMultiRangingData = &MultiRangingData;
 
-    // uint32_t start_time = micros();
     VL53LX_GetMultiRangingData(dev, pMultiRangingData);
-    // uint32_t end_time = micros();
-    // USBSerial.printf("ToF Time%f\n", (float)(end_time - start_time)*1.0e-6);
     uint8_t no_of_object_found = pMultiRangingData->NumberOfObjectsFound;
-    // USBSerial.printf("Total N=%d ",no_of_object_found);
     range_min = 10000;
     range_max = 0;
     range_ave = 0;
@@ -154,9 +149,7 @@ int16_t tof_range_get(VL53LX_DEV dev) {
                 if (range_max < range) range_max = range;
                 range_ave = range_ave + range;
             }
-            // USBSerial.printf("No %d Status=%d Range %d mm ",j+1, MultiRangingData.RangeData[j].RangeStatus, range);
         }
-        // USBSerial.printf("Max %d mm\n\r", range_max);
         if (count != 0) range_ave = range_ave / count;
     }
     VL53LX_ClearInterruptAndStartMeasurement(dev);
@@ -187,7 +180,6 @@ void tof_test_ranging(VL53LX_DEV dev) {
     count = 0;
     USBSerial.printf("Start!\n\r");
     while (count < 500) {
-        // VL53LX_WaitMeasurementDataReady(dev);
         // if(digitalRead(INT_BOTTOM)==0)
 
         VL53LX_GetMeasurementDataReady(dev, &data_ready);

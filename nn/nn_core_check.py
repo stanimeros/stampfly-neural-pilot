@@ -1,6 +1,6 @@
 """Flies the drone's own network code (firmware/src/nn_core.hpp, compiled here) in the simulator. Run before flashing a network.
 
-    .venv/bin/python nn_core_check.py out/NAME.zip      # the network that was exported to the firmware
+    .venv/bin/python -m nn.nn_core_check nn/out/NAME.zip      # the network that was exported to the firmware
 
 1. Same numbers: at every step it gets what the Python pilot gets, and must ask for the same motor commands.
 2. Whole flights as on the drone: 400 Hz loop that stops for the height sensors, motors starting from standstill, leaving
@@ -14,17 +14,16 @@ import tempfile
 
 import numpy as np
 
-import sim
-import sim3d as S
+from sim import drone as S
+from sim import height
 
 LOOP = float(sys.argv[2]) if len(sys.argv) > 2 else 330.0
 SPIN = 0.0  # motors at the start of the take-off, share of hover: the firmware starts them from standstill
 if LOOP != 330:  # the drone: 2.5 ms a loop, 16 loops then a stop of 8, 8 or 12.5 ms. Before rl_pilot reads them
-    sim.DT, S.LOOP_HZ, S.PAUSE_EVERY, S.PAUSE_LOOPS, S.FLOW_EVERY = 1 / LOOP, LOOP, 19, (3, 3, 5), 7
-import rl_pilot as R  # noqa: E402
+    height.DT, S.LOOP_HZ, S.PAUSE_EVERY, S.PAUSE_LOOPS, S.FLOW_EVERY = 1 / LOOP, LOOP, 19, (3, 3, 5), 7
+from nn import rl_pilot as R  # noqa: E402
 
 SRC = pathlib.Path(__file__).resolve().parent.parent / "firmware" / "src"
-F = ctypes.c_float
 NAMES = "take_alt stick_z stick_r roll_ref pitch_ref roll pitch yaw p q r z vz below volt push vel0 vel1 err0 err1".split()
 GLUE = """#include "nn_core.hpp"
 extern "C" {
@@ -81,10 +80,10 @@ def fly(w, n=256, seed=901, d=1.0, hits=False, seconds=22.0, who="firmware"):
     c, fw = R.Pilot(n), Firmware(n)
     c.reset(m, s)
     if who == "firmware":  # the spin-up before it takes over
-        d0 = SPIN * sim.hover_duty(s.v_oc)
+        d0 = SPIN * height.hover_duty(s.v_oc)
         s.u4[:], s.duty_prev[:], s.duty_held[:], s.dbuf[:] = (d0 * s.v_oc)[:, None], d0[:, None], d0[:, None], d0[:, None, None]
         c.duty[:] = d0[:, None]
-    crashed, diff, diff_x, stopped = np.zeros(n, bool), [], [], {}
+    crashed, diff, diff_x = np.zeros(n, bool), [], []
     pin, fast, centred, refl = np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n)
     trip = {k: np.zeros(n, bool) for k in ("output pinned 0.5 s", "height 0.3 m off", "tilt over 25 deg", "over 1.5 m", "0.6 m/s with sticks centred")}
     for k in range(int(seconds * R.S.LOOP_HZ)):

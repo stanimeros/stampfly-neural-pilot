@@ -57,21 +57,28 @@ phone app ──BLE──▶ drone (ESP32-S3) ──▶ 4 motors
 ## Layout
 | Folder | What |
 |---|---|
-| [`firmware/`](firmware/) | Drone firmware (PlatformIO): flight control, BLE link, failsafes, black box, the pilot network |
-| [`nn/`](nn/) | Simulator calibrated on the black box, PPO training of the pilot network |
-| [`app/`](app/) | Flutter app: finds the drone over BLE, sticks, Hop / Land / Kill, live telemetry |
-| [`tools/`](tools/) | `pull_blackbox.py`: pulls the drone's recorded flights over WiFi into `logs/blackbox/vN/` |
+| [`app/`](app/) | Flutter app: finds the drone over BLE, sticks, Hop / Test / Land / Kill, live telemetry |
+| [`firmware/`](firmware/) | Drone firmware (PlatformIO): flight control, BLE link, failsafes, black box, test flight, the pilot network |
+| [`sim/`](sim/) | The simulator: the virtual drone and room the pilots fly in, and its checks against the real flights |
+| [`pid/`](pid/) | The firmware's PID in Python: the baseline pilot in the simulator, the one the network has to beat |
+| [`nn/`](nn/) | The pilot network: PPO training in the simulator, acceptance test against the PID, export to the firmware |
+| [`tools/`](tools/) | `pull_blackbox.py` (recorded flights over WiFi into `logs/blackbox/vN/`), `flash_wifi.py` (firmware update) |
 | [`docs/`](docs/) | The RoboLink BLE protocol, and [what we changed over the original PID](docs/tuned-pid.md) |
 
 Flight logs, hardware notes and firmware backups stay local (gitignored).
 
+Python (`sim/`, `pid/`, `nn/`) runs from the repo root, one environment for all three:
+`uv venv .venv --python 3.12 && CFLAGS="-Dfdopen=fdopen" uv pip install --python .venv/bin/python -r requirements.txt`,
+then for example `.venv/bin/python -m sim.check_flights` or `.venv/bin/python -m nn.rl_pilot accept --policy nn/out/NAME.zip`.
+
 ## How it works
-1. **Black box.** The drone records every flight (25 Hz, plus a 2 s burst at ~170 Hz of the tilt dynamics) and serves
-   it over WiFi.
-2. **Simulator from the logs.** `nn/sim3d.py` models the drone (4 motors, roll/pitch/yaw, height, battery, air,
-   hits) and contains the firmware's PID chain ported 1:1. Its numbers come from the logs: hover thrust vs battery,
-   air turbulence, rotation strength and motor lag from the bursts, the restoring push when moving sideways.
-   `nn/sim3d_check.py` flies the logged sticks through the simulated PID and compares with the real flights.
+1. **Black box.** The drone records every flight at 100 Hz straight to its flash and serves it over WiFi. The app's Test
+   button flies a test flight on its own (thrust, tilt and turn steps) for measuring the drone.
+2. **Simulator from the logs.** `sim/drone.py` models the drone (4 motors, roll/pitch/yaw, height, battery, air,
+   hits). Its numbers come from the logs: hover thrust vs battery, air turbulence, rotation strength and motor lag, the
+   restoring push when moving sideways. `pid/firmware_pid.py` is the firmware's PID chain ported 1:1, the pilot it is checked
+   with: `sim/check_flights.py` flies the logged sticks, `sim/check_test_flight.py` the test flights, and both compare
+   with the real drone.
 3. **PPO.** `nn/rl_pilot.py` trains a small network (64 -> 64, thrust and roll/pitch/yaw push, limited, through the
    firmware mixer) on thousands of randomised drones: it starts as a copy of the PID, then PPO improves it with a curriculum
    of problems seen in the logs (weak motor, battery sag, calibration error, air, hits).

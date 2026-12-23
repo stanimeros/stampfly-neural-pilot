@@ -111,13 +111,10 @@ volatile uint16_t Offset_counter = 0;
 volatile float Voltage;
 volatile float Current_a[3] = {0, 0, 0};  // power monitor channels 1-3, A (only during the bench motor test)
 float Acc_norm = 0.0f;
-// quat_t Quat;
 float Over_g = 0.0f, Over_rate = 0.0f;
 uint8_t OverG_flag                  = 0;
 uint8_t Range0flag                  = 0;
 volatile uint8_t Under_voltage_flag = 0;
-// volatile uint8_t ToF_bottom_data_ready_flag;
-// volatile uint16_t Range=1000;
 
 uint8_t scan_i2c() {
     USBSerial.println("I2C scanner. Scanning ...");
@@ -173,7 +170,6 @@ void ahrs_set_gain(float beta) {
 }
 
 void sensor_init() {
-    // beep_init();
 
     Wire1.begin(SDA_PIN, SCL_PIN, 400000UL);
     if (scan_i2c() == 0) {
@@ -263,7 +259,6 @@ float sensor_read(void) {
     gyro_y = imu_get_gyro_y();
     gyro_z = imu_get_gyro_z();
 
-    // USBSerial.printf("%9.6f %9.6f %9.6f\n\r", Elapsed_time, sens_interval, acc_z);
 
     // Axis Transform
     Accel_x_raw    = acc_y;
@@ -316,9 +311,6 @@ float sensor_read(void) {
         Pitch_angle = Drone_ahrs.getRoll() * (float)DEG_TO_RAD - Trim_pitch;
         Yaw_angle   = -Drone_ahrs.getYaw() * (float)DEG_TO_RAD;
 
-        // for debug
-        // USBSerial.printf("%6.3f %7.4f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f\n\r",
-        //   Elapsed_time, Interval_time, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z);
 
         flow_update(Roll_rate, Pitch_rate, sens_interval);
 
@@ -340,7 +332,6 @@ float sensor_read(void) {
                 ToF_bottom_data_ready_flag = 0;
 
                 // 距離の値の更新
-                // old_range[0] = dist;
                 RawRange = tof_bottom_get_range();
                 // In the air 0 (nothing in range) is no reading. It counted as one: the "height sensor silent" landing
                 // never came, the height froze and the drone went up to the ceiling (v10 flight 8)
@@ -354,7 +345,6 @@ float sensor_read(void) {
                     Front_mm      = RawRangeFront > 0 ? RawRangeFront : 9999;
                     Front_ms      = millis();
                 }
-                // USBSerial.printf("%9.6f %d\n\r", Elapsed_time, RawRange);
                 if (RawRange > 20) {
                     Range = RawRange;
                 }
@@ -371,9 +361,6 @@ float sensor_read(void) {
                     Range = old_range[1] + (old_range[1] - old_range[3]) / 2;
                     outlier_counter++;
                 }
-                // old_range[3] = old_range[2];
-                // old_range[2] = old_range[1];
-                // old_range[1] = Range;
                 else {
                     outlier_counter = 0;
                     old_range[3]    = old_range[2];
@@ -502,8 +489,6 @@ float sensor_read(void) {
                     h_was = Range + Surface_offset_mm;
                 }
 
-                // USBSerial.printf("%9.6f, %9.6f, %9.6f, %9.6f, %9.6f\r\n",Elapsed_time,Altitude/1000.0,  Altitude2,
-                // Alt_velocity,-(Accel_z_raw - Accel_z_offset)*9.81/(-Accel_z_offset));
             }
         } else
             dcnt++;
@@ -527,8 +512,6 @@ float sensor_read(void) {
         if (Range0flag > RNAGE0FLAG_MAX) Range0flag = RNAGE0FLAG_MAX;
         Alt_velocity = EstimatedAltitude.Velocity;
         Az_bias      = EstimatedAltitude.Bias;
-        // USBSerial.printf("Sens=%f Az=%f Altitude=%f Velocity=%f Bias=%f\n\r",Altitude, Az, Altitude2, Alt_velocity,
-        // Az_bias);
     }
 
     // Accel fail safe
@@ -560,6 +543,5 @@ float sensor_read(void) {
     preMode = Mode;  // 今のモードを記憶
 
     uint32_t et = micros();
-    // USBSerial.printf("Sensor read %f %f %f\n\r", (mt-st)*1.0e-6, (et-mt)*1e-6, (et-st)*1.0e-6);
     return (et - st) * 1.0e-6;
 }

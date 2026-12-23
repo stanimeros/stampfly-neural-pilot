@@ -106,7 +106,6 @@ void imu_test(void) {
         old = now;
         now = micros();
         ret = bmi2_get_sensor_data(&imu_data, pBmi270);
-        // USBSerial.printf("%d\n\r", ret);
         acc_x  = lsb_to_mps2(imu_data.acc.x, 8.0, 16);
         acc_y  = lsb_to_mps2(imu_data.acc.y, 8.0, 16);
         acc_z  = lsb_to_mps2(imu_data.acc.z, 8.0, 16);

@@ -42,7 +42,6 @@
 #include "pid.hpp"
 #include "sensor.hpp"
 #include "led.hpp"
-#include "telemetry.hpp"
 #include "button.hpp"
 #include "buzzer.h"
 #include "mission.hpp"
@@ -173,14 +172,12 @@ float Timevalue          = 0.0f;
 volatile uint8_t Mode    = INIT_MODE;
 volatile uint8_t OldMode = INIT_MODE;
 uint8_t Control_mode     = ANGLECONTROL;
-// volatile uint8_t LockMode=0;
 float Motor_on_duty_threshold         = 0.1f;
 float Angle_control_on_duty_threshold = 0.5f;
 int8_t BtnA_counter                   = 0;
 uint8_t BtnA_on_flag                  = 0;
 uint8_t BtnA_off_flag                 = 1;
 volatile uint8_t Loop_flag            = 0;
-// volatile uint8_t Angle_control_flag = 0;
 uint8_t Stick_return_flag     = 0;
 uint8_t Throttle_control_mode = 0;
 uint8_t Landing_state         = 0;
@@ -201,7 +198,6 @@ PID r_pid;
 PID phi_pid;
 PID theta_pid;
 PID psi_pid;
-// PID alt;
 PID alt_pid;
 PID z_dot_pid;
 Filter Thrust_filtered;
@@ -335,8 +331,6 @@ void loop_400Hz(void) {
 
     // LED Drive
     led_drive();
-    // if (Interval_time>0.006)USBSerial.printf("%9.6f\n\r", Interval_time);
-    // USBSerial.printf("Mode=%d OverG=%d\n\r", Mode, OverG_flag);
     // Begin Mode select
     if (Mode == INIT_MODE) {
         motor_stop();
@@ -367,7 +361,6 @@ void loop_400Hz(void) {
         // Judge Mode change
         if (judge_mode_change() == 1) Mode = AUTO_LANDING_MODE;
         if (rc_isconnected() == 0) Mode = AUTO_LANDING_MODE;
-        // if (Range0flag == 20) Mode = AUTO_LANDING_MODE;
         if (OverG_flag == 1) Mode = PARKING_MODE;
         // No ahrs_reset() here (stock): it says "level now", wrong when it starts from a tilted surface
 
@@ -425,7 +418,6 @@ void loop_400Hz(void) {
         Duty_fl.reset();
         Duty_rr.reset();
         Duty_rl.reset();
-        // if(Mode != OldMode)ahrs_reset();
     } else if (Mode == AUTO_LANDING_MODE) {
         if (auto_landing() == 1) Mode = PARKING_MODE;
         if (judge_mode_change() == 1) Mode = PARKING_MODE;
@@ -438,8 +430,6 @@ void loop_400Hz(void) {
     }
 
     //// Telemetry: sent over BLE by rc.cpp, the stock ESP-NOW telemetry is off
-    // telemetry_fast();
-    // telemetry();
 
     uint32_t ce_time = micros();
     Dt_time          = ce_time - cs_time;
@@ -475,7 +465,6 @@ void flip(void) {
     if (Flip_counter < flip_delay)  // 一時的な上昇
     {
         Flip_flag = 1;
-        // Roll_rate_reference = 0.0f;
         if (Voltage > 3.8)
             Thrust_command = T_flip + 0.17 * BATTERY_VOLTAGE;
         else
@@ -604,7 +593,6 @@ uint8_t judge_mode_change(void) {
 //
 //  Example
 //  Set roll rate control PID gain
-//  p_pid.set_parameter(2.5, 10.0, 0.45, 0.01, 0.001);
 
 void control_init(void) {
     // Rate control
@@ -680,7 +668,6 @@ void get_command(void) {
 
     // Thrust control
     thlo = Stick[THROTTLE];
-    // thlo = thlo/throttle_limit;
 
     if (Throttle_control_mode == 0) {
         // Manual Throttle
@@ -725,7 +712,6 @@ void get_command(void) {
     } else if (Control_mode == RATECONTROL) {
         Roll_rate_reference  = get_rate_ref(Stick[AILERON]);
         Pitch_rate_reference = get_rate_ref(Stick[ELEVATOR]);
-        // USBSerial.printf("%9.6f\n\r", Pitch_rate_reference*180.0f/PI);
     }
 
     Yaw_angle_command = Stick[RUDDER] + Test_yaw;
@@ -752,90 +738,6 @@ void get_command(void) {
     }
 }
 
-#if 0
-float get_trim_duty(float voltage) {
-    return -0.2448f * voltage + 1.5892f;
-}
-
-void get_command(void) {
-    static uint16_t stick_count = 0;
-    static float auto_throttle  = 0.0f;
-    static float old_alt        = 0.0;
-    float th, thlo;
-    float throttle_limit = 0.7;
-    float thrust_max;
-
-    Control_mode = Stick[CONTROLMODE];
-    if ((uint8_t)Stick[ALTCONTROLMODE] == AUTO_ALT)
-        Throttle_control_mode = 1;
-    else if ((uint8_t)Stick[ALTCONTROLMODE] == MANUAL_ALT)
-        Throttle_control_mode = 0;
-    else
-        Throttle_control_mode = 0;
-
-    // Thrust control
-    thlo = Stick[THROTTLE];
-    // thlo = thlo/throttle_limit;
-
-    if (Throttle_control_mode == 0) {
-        // Manual Throttle
-        if (thlo < 0.0) thlo = 0.0;
-        if (thlo > 1.0f) thlo = 1.0f;
-        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // 不感帯
-        // Throttle curve conversion　スロットルカーブ補正
-        th             = (4.13e-3 + 3.3f * thlo - 5.44f * thlo * thlo + 3.13f * thlo * thlo * thlo) * BATTERY_VOLTAGE;
-        Thrust_command = Thrust_filtered.update(th, Interval_time);
-    } else if (Throttle_control_mode == 1) {
-        // Auto Throttle Altitude Control
-        Alt_flag = 1;
-        if (Auto_takeoff_counter < 500) {
-            Thrust0 = (float)Auto_takeoff_counter / 1000.0;
-            if (Thrust0 > get_trim_duty(3.8)) Thrust0 = get_trim_duty(3.8);
-            Auto_takeoff_counter++;
-        } else if (Auto_takeoff_counter < 1000) {
-            Thrust0 = (float)Auto_takeoff_counter / 1000.0;
-            if (Thrust0 > get_trim_duty(Voltage)) Thrust0 = get_trim_duty(Voltage);
-            Auto_takeoff_counter++;
-        } else
-            Thrust0 = get_trim_duty(Voltage);
-
-        // Get Altitude ref
-        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // 不感帯
-        Alt_ref = Alt_ref + thlo * 0.001;
-        if (Alt_ref > ALT_REF_MAX) Alt_ref = ALT_REF_MAX;
-        if (Alt_ref < ALT_REF_MIN) Alt_ref = ALT_REF_MIN;
-        if ((Range0flag > OladRange0flag) || (Range0flag == RNAGE0FLAG_MAX)) {
-            Thrust0        = Thrust0 - 0.02;
-            OladRange0flag = Range0flag;
-        }
-        Thrust_command = Thrust0 * BATTERY_VOLTAGE;
-    }
-
-    Roll_angle_command = 0.4 * Stick[AILERON];
-    if (Roll_angle_command < -1.0f) Roll_angle_command = -1.0f;
-    if (Roll_angle_command > 1.0f) Roll_angle_command = 1.0f;
-    Pitch_angle_command = 0.4 * Stick[ELEVATOR];
-    if (Pitch_angle_command < -1.0f) Pitch_angle_command = -1.0f;
-    if (Pitch_angle_command > 1.0f) Pitch_angle_command = 1.0f;
-
-    Yaw_angle_command = Stick[RUDDER];
-    if (Yaw_angle_command < -1.0f) Yaw_angle_command = -1.0f;
-    if (Yaw_angle_command > 1.0f) Yaw_angle_command = 1.0f;
-    // Yaw control
-    Yaw_rate_reference = 2.0f * PI * (Yaw_angle_command - Rudder_center);
-
-    if (Control_mode == RATECONTROL) {
-        Roll_rate_reference  = 240 * PI / 180 * Roll_angle_command;
-        Pitch_rate_reference = 240 * PI / 180 * Pitch_angle_command;
-    }
-
-    // flip button check
-    if (Flip_flag == 0 /*&& Throttle_control_mode == 0*/) {
-        Flip_flag = get_flip_button();
-        if (Flip_flag == 1) Mode = FLIP_MODE;
-    }
-}
-#endif
 
 uint8_t auto_landing(void) {
     // Auto Landing
@@ -1001,7 +903,6 @@ void rate_control(void) {
             RearRight_motor_duty  = 0.0;
             RearLeft_motor_duty   = 0.0;
             motor_stop();
-            // OverG_flag=0;
             Mode = PARKING_MODE;
         }
     }
@@ -1062,7 +963,6 @@ void reset_angle_control(void) {
     Pitch_rate_reference = 0.0f;
     phi_pid.reset();
     theta_pid.reset();
-    // Alt_ref_filter.reset();
     phi_pid.set_error(Roll_angle_reference);
     theta_pid.set_error(Pitch_angle_reference);
     Flip_flag    = 0;
@@ -1139,7 +1039,6 @@ void angle_control(void) {
 
         if (Control_mode == ANGLECONTROL) {
             // Angle Control
-            // Led_color = RED;
             // Get Roll and Pitch angle ref
             Roll_angle_reference  = 0.5f * PI * (Roll_angle_command - Aileron_center);
             Pitch_angle_reference = 0.5f * PI * (Pitch_angle_command - Elevator_center);

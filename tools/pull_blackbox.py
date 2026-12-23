@@ -145,7 +145,7 @@ def decode(raw: bytes, stem: pathlib.Path) -> str:
              fdx, fdy, fr_, fp_, fvx, fvy, fq, fn) = sample
             pa = 80000 + baro / 2 if baro else None
             p0 = p0 or pa
-            w.writerow([f"{(t - t0) / 1000:.2f}", MODES.get(mode, mode), fl & 1, (fl >> 1) & 1,
+            w.writerow([f"{(t - t0) / 1000:.3f}", MODES.get(mode, mode), fl & 1, (fl >> 1) & 1,
                         roll / 100, pitch / 100, yaw / 100, p / 10, q / 10, r / 10, alt / 1000, ref / 1000,
                         mv / 1000, fr, fl_, rr, rl, sx / 100, sy / 100, sz / 100, sr / 100,
                         ax / 1000, ay / 1000, az / 1000, pa or "", baro_c / 100,

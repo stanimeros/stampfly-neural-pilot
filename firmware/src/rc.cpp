@@ -219,11 +219,6 @@ uint8_t rc_isconnected(void) {
     return Ble_connected && last != 0 && (millis() - last) < LINK_TIMEOUT_MS;
 }
 
-// ESP-NOW telemetry from the stock code is not used any more
-uint8_t telemetry_send(uint8_t *data, uint16_t datalen) {
-    return 0;
-}
-
 void send_peer_info(void) {
 }
 

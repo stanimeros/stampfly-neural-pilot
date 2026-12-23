@@ -68,7 +68,6 @@ typedef struct {
 } distance_t;
 
 // Sensor data
-// extern volatile float Ax,Ay,Az,Wp,Wq,Wr,Mx,My,Mz,Mx0,My0,Mz0,Mx_ave,My_ave,Mz_ave;
 extern volatile float Roll_angle, Pitch_angle, Yaw_angle;
 extern volatile float Roll_rate, Pitch_rate, Yaw_rate;
 extern volatile float Accel_x_raw, Accel_y_raw, Accel_z_raw;

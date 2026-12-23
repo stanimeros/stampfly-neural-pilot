@@ -3,15 +3,16 @@
 For every flight in logs/blackbox/: how much it tilts and rotates (sd of roll, pitch, p, q, r), and how the tilt
 follows the stick (gain and delay of roll/pitch vs the stick's tilt target). Same numbers from the black box.
 
-    .venv/bin/python sim3d_check.py            # compare
-    .venv/bin/python sim3d_check.py --fit      # search the restoring-push and turbulence strengths that match best
+    .venv/bin/python -m sim.check_flights          # compare
+    .venv/bin/python -m sim.check_flights --fit    # search the restoring-push and turbulence strengths that match best
 """
 import sys
 
 import numpy as np
 
-import flightlog as fl
-import sim3d as S
+from pid import firmware_pid as P
+from sim import drone as S
+from sim import flightlog as fl
 
 def load(path):
     seg = max(fl.segments(fl.load(path)), key=len)
@@ -59,7 +60,7 @@ def fly(seg, n=8, rot_noise=None, seed=1):
         s.rot_noise_scale = rot_noise
     s.z[:] = s.z_est[:] = seg.alt.iloc[0]
     s.stick_left[:] = s.xy_left[:] = 1e9
-    c = S.FirmwarePID3D(n)
+    c = P.FirmwarePID3D(n)
     cols = {k: seg[k].to_numpy()[idx] for k in ("stick_x", "stick_y", "stick_z", "stick_r", "vbat")}
     out, hgt = [], []
 

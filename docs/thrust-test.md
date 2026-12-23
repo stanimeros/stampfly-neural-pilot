@@ -56,4 +56,4 @@ Let the battery rest a few minutes between runs, and recharge if it falls under 
 Paste the printed lines with your grams. From them: thrust vs duty x voltage (the motor curve), the hover
 duty check (four motors together must lift about the drone's weight near the firmware's hover duty), and per-motor
 strength. Those go into the StampFly drone model for the simulator. Then the simulator replays the logged flights
-(as `sim3d_check.py` does) and must match them before any PPO training.
+(as `sim/check_flights.py` does) and must match them before any PPO training.

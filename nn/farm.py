@@ -26,7 +26,7 @@ def cores():
 
 def _collect(env, w, std, T, rng):
     """T steps of one shard with the network's weights, and everything PPO needs but the critic's values."""
-    import rl_pilot as R
+    from nn import rl_pilot as R
     n, full = env.num_envs, env.full
     O, A, L, W, D = (np.empty((T, n, *k), np.float32) for k in ((full.shape[1],), (R.N_ACT,), (), (), ()))
     cut, eps = [], []
@@ -46,7 +46,7 @@ def _collect(env, w, std, T, rng):
 
 
 def _worker(pipe, seeds):
-    import rl_pilot as R
+    from nn import rl_pilot as R
     envs, rng = {}, np.random.default_rng([seeds[0], 99]) if seeds else None
     while True:
         what, x = pipe.recv()

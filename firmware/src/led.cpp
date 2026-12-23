@@ -87,8 +87,6 @@ void led_drive(void) {
                     Led_color2 = Led_color2 << 1;
                 onboard_led1(Led_color2, 1);
                 onboard_led2(Led_color2, 1);
-                // if (Under_voltage_flag < UNDER_VOLTAGE_COUNT) {onboard_led1(Led_color2, 1);onboard_led2(Led_color2,
-                // 1);} else onboard_led(POWEROFFCOLOR,1);
                 LedBlinkCounter++;
             }
             LedBlinkCounter++;
@@ -109,7 +107,6 @@ void led_drive(void) {
 
     // LED show
     led_show();
-    // FastLED.show(128);
 }
 
 void onboard_led1(CRGB p, uint8_t state) {

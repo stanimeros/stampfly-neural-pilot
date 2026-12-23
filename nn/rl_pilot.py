@@ -8,15 +8,15 @@ Goals (what `accept` measures against the PID): soft take-off and landing, stopp
 released, staying over its spot with the sticks centred (floor sensor) and stopping there soon after they are let go,
 tilt that follows the stick, no wobble, calm motors, less power.
 
-Training, in sim3d.py (calibrated on the black box), whole flights from the floor and back:
+Training, in the simulator (sim/drone.py, calibrated on the black box), whole flights from the floor and back:
   1. warm start: the network copies the simulated firmware PID (behaviour cloning)
   2. the critic alone learns to judge that copy (it sees the simulator's truth; the pilot only its sensors)
   3. PPO in small steps, with a curriculum that ramps in the problems seen in the logs: weak motor, battery sag,
      level calibration error, stronger air, hits
 
-    .venv/bin/python rl_pilot.py train --policy out/NAME.zip [--steps 4e7] [--minutes 10]   # ends with the best network seen, not the last
-    .venv/bin/python rl_pilot.py accept --policy out/NAME.zip    # pass / fail against the PID on flights it never saw
-    .venv/bin/python rl_pilot.py export --policy out/NAME.zip    # -> ../firmware/src/nn_pilot_weights.h
+    .venv/bin/python -m nn.rl_pilot train --policy nn/out/NAME.zip [--steps 4e7] [--minutes 10]   # ends with the best network seen, not the last
+    .venv/bin/python -m nn.rl_pilot accept --policy nn/out/NAME.zip    # pass / fail against the PID on flights it never saw
+    .venv/bin/python -m nn.rl_pilot export --policy nn/out/NAME.zip    # -> firmware/src/nn_pilot_weights.h
 """
 import argparse
 import pathlib
@@ -33,9 +33,10 @@ from stable_baselines3.common.policies import ActorCriticPolicy
 from stable_baselines3.common.torch_layers import MlpExtractor
 from stable_baselines3.common.vec_env import VecEnv
 
-import farm
-import sim
-import sim3d as S
+from nn import farm
+from pid import firmware_pid as P
+from sim import drone as S
+from sim import height
 
 OUT = pathlib.Path(__file__).resolve().parent / "out"
 # The network runs every control loop, like the PID. At every 2nd loop, 1-2 loops late (until p6), even the PID wobbles at
@@ -59,7 +60,7 @@ ANGLE_KP, ALT_KP = 5.0, 0.38   # tilt error -> wanted rotation, height error -> 
 # Extra command-to-motor delay drawn per drone, in loops. 0 = its output drives the motors in the same loop, as the PID's:
 # the firmware must run it before the motors are written, every loop (until 0.9.6 it ran after them, every 2nd loop).
 DELAY = (0, 1)
-HEIGHT_LAG = (0.0, 0.12)  # s, late height reading per drone (sim3d.MAX_LAG_S). Real take-offs (v10 flights 1-2: first peak
+HEIGHT_LAG = (0.0, 0.12)  # s, late height reading per drone (sim/drone.py MAX_LAG_S). Real take-offs (v10 flights 1-2: first peak
                           # 40-42 cm, lowest after it 32-39) match 0-0.04; at 0.16 the same hop peaks at 56. Until p10: 0.08-0.25
 DRONES, ROUND = 512, 256  # flown at once (farm.SHARD each), steps between updates: the same on every machine
 EVAL_EVERY = 1_000_000
@@ -267,7 +268,7 @@ class Pilot:
         self.was_press[m] = self.braking[m] = False
         self.phase[m] = s.phase[m]
         self.a_hist[m] = 0
-        self.duty[m] = sim.hover_duty(s.v_oc[m])[:, None]
+        self.duty[m] = height.hover_duty(s.v_oc[m])[:, None]
         if hasattr(s, "phase"):  # on the floor: motors from standstill (e2e_start)
             self.duty[m & (s.phase == TAKEOFF)] = 0
 
@@ -315,7 +316,7 @@ class Pilot:
             roll_ref / 0.2, pitch_ref / 0.2, np.clip(er / 0.2, -3, 3), np.clip(ep / 0.2, -3, 3),
             np.clip(s.p_m / 3, -3, 3), np.clip(s.q_m / 3, -3, 3), np.clip(s.r_m / 3, -3, 3),
             s.stick_r, np.clip(eh / NOSE_SCALE, -5, 5),
-            np.clip(e / 0.3, -3, 3), np.clip(s.vz_est_n / 0.5, -3, 3), vz_cmd / sim.PILOT_VZ,
+            np.clip(e / 0.3, -3, 3), np.clip(s.vz_est_n / 0.5, -3, 3), vz_cmd / height.PILOT_VZ,
             following.astype(float), self.integ / 0.3, (s.vmeas - 3.8) / 0.3,
             self.ir, self.ip, self.iy / I_YAW_SCALE, np.clip((s.acc_m - 1) / 0.2, -3, 3)], 1),
             np.clip(self.rate_d / 50, -3, 3), bins, self.a_hist.reshape(self.n, -1),
@@ -335,7 +336,7 @@ class Pilot:
 
     def to_duty(self, a, s):
         a = np.clip(a, -1, 1)
-        T = sim.hover_duty(s.vmeas) * (1 + LIM_T * a[:, 0])
+        T = height.hover_duty(s.vmeas) * (1 + LIM_T * a[:, 0])
         return mixer(T, LIM_RP * a[:, 1], LIM_RP * a[:, 2], LIM_Y * a[:, 3])
 
     def filt(self, target):
@@ -347,7 +348,7 @@ class Pilot:
         """Inverse of to_duty: the action that the firmware PID's motor duties correspond to (for the warm start)."""
         fr, fl, rr, rl = duty4.T
         T = duty4.mean(1)
-        return np.clip(np.stack([(T / sim.hover_duty(s.vmeas) - 1) / LIM_T,
+        return np.clip(np.stack([(T / height.hover_duty(s.vmeas) - 1) / LIM_T,
                                  (fl + rl - fr - rr) / 4 / LIM_RP,
                                  (fr + fl - rr - rl) / 4 / LIM_RP,
                                  (fr + rl - fl - rr) / 4 / LIM_Y], 1), -1, 1)
@@ -573,7 +574,7 @@ def pid_examples(env, seconds=200.0):
     pushes are added to its outputs (a different strength per drone), so the copy also sees how it corrects errors, and
     cannot just repeat its own last output."""
     s, c, n = env.s, env.c, env.num_envs
-    pid = S.FirmwarePID3D(n)
+    pid = P.FirmwarePID3D(n)
     m = np.ones(n, bool)
     s.delay_range = (0, 0)
     env.reset()
@@ -589,7 +590,7 @@ def pid_examples(env, seconds=200.0):
             pid.reset(s.on_ground, s)
         d = pid(s)
         y = Pilot.from_duty(d, s)  # the PID's answer right after this observation
-        d = np.clip(d + mixer(sim.hover_duty(s.vmeas) * LIM_T * push[:, 0], LIM_RP * push[:, 1], LIM_RP * push[:, 2],
+        d = np.clip(d + mixer(height.hover_duty(s.vmeas) * LIM_T * push[:, 0], LIM_RP * push[:, 1], LIM_RP * push[:, 2],
                               LIM_Y * push[:, 3]), 0, 0.95)
         dead = s.step4(np.where((s.phase == LANDED)[:, None], 0.0, d))
         use = s.phase != LANDED
@@ -844,7 +845,7 @@ def run(ctl, n=128, seed=7, randomize=True, d=0.0, hits=False, seconds=22.0, w=N
     c.reset(m, s)
     cut = CUT_M
     if ctl == "pid":
-        pid, cut = S.FirmwareFlight(n), 0.10  # the firmware's landing cuts the motors at 0.10 m
+        pid, cut = P.FirmwareFlight(n), 0.10  # the firmware's landing cuts the motors at 0.10 m
         pid.reset(m, s)
         pid.start(s.take_alt)
     crashed = np.zeros(n, bool)
@@ -881,7 +882,7 @@ def run(ctl, n=128, seed=7, randomize=True, d=0.0, hits=False, seconds=22.0, w=N
                 cnt[q] += k_.sum()
             calm.append(np.where(up, ((duty - prev_duty) ** 2).mean(1), np.nan))
         prev_duty = duty.copy()
-        power.append(np.where(up, ((duty / sim.hover_duty(s.vmeas)[:, None]) ** 3).mean(1), np.nan))
+        power.append(np.where(up, ((duty / height.hover_duty(s.vmeas)[:, None]) ** 3).mean(1), np.nan))
         # carrying on after the up/down button: from where it was let go to the farthest point while braking
         let_go, stopped = c.braking & ~prev_brake, prev_brake & ~c.braking & ~c.was_press
         rel_z, rel_dir = np.where(let_go, s.z, rel_z), np.where(let_go, np.sign(s.vz), rel_dir)

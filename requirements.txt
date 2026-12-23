@@ -1,0 +1,14 @@
+# Python for sim/, pid/ and nn/ (run from the repo root: .venv/bin/python -m nn.rl_pilot ...).
+#   uv venv .venv --python 3.12 && CFLAGS="-Dfdopen=fdopen" uv pip install --python .venv/bin/python -r requirements.txt
+# (CFLAGS only matters on Apple Silicon Macs, where pybullet builds from source.)
+numpy==2.5.5
+pandas==3.1.2
+torch==2.15.0
+gymnasium==1.4.0
+stable-baselines3==2.9.2
+matplotlib==3.11.2
+scipy==1.18.1
+pybullet==3.2.7
+transforms3d==0.4.2
+# the physics engine, pinned to the commit that was scanned (MIT, utiasDSL)
+gym-pybullet-drones @ git+https://github.com/utiasDSL/gym-pybullet-drones@8d9fb0eeac092b600cd6c646f6301a4d3e31d47d
