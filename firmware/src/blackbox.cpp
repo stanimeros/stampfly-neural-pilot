@@ -1,20 +1,18 @@
 // Black box flight recorder.
 //
-// The 400 Hz loop records a 70-byte sample at 25 Hz into a small RAM ring, always. Log lines go to a second ring. During a
+// The 400 Hz loop records a 70-byte sample at 100 Hz into a small RAM ring, always (the loop really runs at ~320 Hz, so
+// ~80 Hz: the CSV's t column has the real times). 25 Hz until fw 0.11.9, plus a 2 s fast burst at 200 Hz in RAM: now every
+// sample is fast enough for motor lag and tilt dynamics, over the whole flight. Log lines go to a second ring. During a
 // flight (from 5 s before takeoff to 2 s after it ends) a task packs the samples to about half (bb_codec.hpp) and writes them
 // to the flash "spiffs" partition, which this firmware does not use otherwise, so a flight can be as long as the battery.
-// Writing flash stops both CPU cores: a 256-byte page for ~1 ms, 3-4 times a second, which is less than the ToF reads cost.
+// Writing flash stops both CPU cores: a 256-byte page for ~1 ms, ~12 times a second at 100 Hz (loop_max_us shows it).
 // Erasing takes ~45 ms per 4 KB, so that is done ahead, on the ground, over the oldest flights; takeoff waits for it.
 // A flight that ends without a landing (battery out, reset) is closed at the next start: samples kept, log lines lost.
-//
-// Fast tilt burst: one per flight, 2 s at 200 Hz of rates, angles, motors and sticks, starting 0.3 s before
-// the first roll/pitch/yaw stick move (after 3 s in the air). For fitting the tilt dynamics, which happen
-// in 10-30 ms and fall between the 25 Hz samples. Stored after the events; the header says how many.
 //
 // Download over the WiFi CLI while parked (needs src/secrets.h, see wifi_cli.cpp), from the Mac:
 //   python3 tools/pull_blackbox.py
 //   bb            -> "flight <seq> <samples> <events bytes> <bytes>" per saved flight, then "end"
-//   bb get 3      -> "BB <bytes>", then the raw record: header, samples, events, fast burst (format below)
+//   bb get 3      -> "BB <bytes>", then the raw record: header, samples, events (format below)
 //   bb erase      -> every saved flight gone (~20 s), numbering from 1 again
 //   mem, flow     -> RAM and flash / floor sensor, live
 #include "blackbox.hpp"
@@ -33,19 +31,18 @@
 #include "wifi_cli.hpp"
 #include <esp_rom_crc.h>
 
-#define SAMPLE_DIVIDER 16     // 400 Hz / 16 = 25 Hz
+#define SAMPLE_DIVIDER 4      // 400 Hz / 4 = 100 Hz (really ~80: the loop runs at ~320 Hz)
 #define SAMPLE_HZ      (400 / SAMPLE_DIVIDER)
-#define PREROLL_S      5      // keep this much from before takeoff (covers the calibration)
+#define PREROLL_S      4      // keep this much from before takeoff (covers the calibration, ~3.5 s)
 #define TAIL_MS        2000   // and this much after the flight ends
 #define EVENT_BYTES    6144
-#define RING_S         12     // seconds in RAM: what came before takeoff, plus room while flash is busy
-#define REGION         (320 * 1024)  // erased ahead for the next flight: ~5 min
-#define REGION_MIN     (96 * 1024)   // enough to take off with
+#define RING_S         6      // seconds in RAM at 100 Hz (really ~7.5 s): what came before takeoff, plus room while flash is busy
+#define REGION         (512 * 1024)  // erased ahead for the next flight: ~4 min at 100 Hz
+#define REGION_MIN     (192 * 1024)  // enough to take off with: ~1.5 min
 #define DATA_AT        256    // the samples start here in a record; before it, the header
-#define HEAP_RESERVE   (80 * 1024)  // left for WiFi and BLE
 #define SECTOR         4096
 #define BB_MAGIC       0x42424653u  // "SFBB"
-#define BB_VERSION     10  // a new number when Sample changes: the drone then ignores its older flights
+#define BB_VERSION     11  // a new number when Sample or its rate changes: the drone then ignores its older flights (11: 100 Hz)
 
 // Keep in sync with tools/pull_blackbox.py
 struct __attribute__((packed)) Sample {
@@ -77,10 +74,11 @@ static_assert(sizeof(Sample) == 70, "sample must stay 70 bytes");
 
 struct __attribute__((packed)) Header {
     uint32_t magic;
-    uint16_t version, sample_size, rate_hz, flags;  // flags bit0: start of flight was cut (ring too small)
+    uint16_t version, sample_size, rate_hz, flags;  // flags bit0: start of flight was cut (ring too small), bit1: storage full,
+                                                    // bit2: power lost (no log lines)
     uint32_t seq, n_samples, events_len, t0_ms;
     char fw[16];
-    uint16_t fast_size, fast_rate;  // fast tilt burst: sample size, Hz (0 in records without one)
+    uint16_t fast_size, fast_rate;  // fast burst (until fw 0.11.9): sample size, Hz; now always 0
     uint32_t fast_n, fast_t0_ms;    // samples, millis() of the first one
     uint32_t fast_t1_ms;            // millis() of the last one (the loop is slower than nominal: use t0..t1)
     uint32_t data_len;              // bytes of packed samples (whole blocks); all ones while the flight is being recorded
@@ -91,27 +89,6 @@ static_assert(sizeof(Header) == 64, "header must stay 64 bytes");
 static Sample *Ring       = nullptr;
 static uint32_t Ring_cap  = 0;           // samples
 static volatile uint32_t Head = 0;       // samples written since boot
-
-// Fast tilt burst (see top). Keep in sync with tools/pull_blackbox.py
-#define FAST_DIV 2                    // 400 Hz / 2 = 200 Hz
-#define FAST_HZ  (400 / FAST_DIV)
-#define FAST_N   400                  // 2 s
-#define FAST_PRE 60                   // 0.3 s before the stick move
-struct __attribute__((packed)) Fast {
-    int16_t p, q, r;                  // body rates, deg/s * 10
-    int16_t roll, pitch;              // deg * 100
-    uint8_t m_fr, m_fl, m_rr, m_rl;   // motor duty * 255
-    int8_t sx, sy, sr;                // sticks * 100: roll, pitch, yaw
-    uint8_t mode;
-};
-static_assert(sizeof(Fast) == 18, "fast sample must stay 18 bytes");
-static Fast *Fast_buf = nullptr;
-static volatile uint32_t Fast_head = 0;               // samples written since the flight started
-static volatile uint32_t Fast_end  = UINT32_MAX;      // burst complete when Fast_head reaches this
-static volatile uint32_t Fast_t0   = 0;               // millis() of the burst's first sample
-static volatile uint32_t Fast_t1   = 0;               // and of its last
-static volatile uint32_t Fast_trig_ms = 0;            // millis() at the stick move
-static volatile bool Fast_armed    = false;
 
 static char Events[EVENT_BYTES];
 static uint32_t Ev_head = 0;             // bytes written since boot
@@ -132,44 +109,7 @@ static bool flying(void) {
     return m == FLIGHT_MODE || m == AUTO_LANDING_MODE || m == FLIP_MODE;
 }
 
-static void fast_sample(void) {
-    static uint8_t div    = 0;
-    static uint16_t ticks = 0;  // fast samples since takeoff
-    if (!Fast_buf || ++div < FAST_DIV) return;
-    div   = 0;
-    ticks = Mode == FLIGHT_MODE ? (ticks < 65535 ? ticks + 1 : ticks) : 0;
-    if (!Fast_armed && Fast_end == UINT32_MAX) return;  // not armed for this flight
-    if (Fast_head >= Fast_end) return;                   // burst done: keep it
-    Fast &f = Fast_buf[Fast_head % FAST_N];
-    f.p     = clamp16(Roll_rate * RAD_TO_DEG * 10.0f);
-    f.q     = clamp16(Pitch_rate * RAD_TO_DEG * 10.0f);
-    f.r     = clamp16(Yaw_rate * RAD_TO_DEG * 10.0f);
-    f.roll  = clamp16(Roll_angle * RAD_TO_DEG * 100.0f);
-    f.pitch = clamp16(Pitch_angle * RAD_TO_DEG * 100.0f);
-    f.m_fr  = duty8(FrontRight_motor_duty);
-    f.m_fl  = duty8(FrontLeft_motor_duty);
-    f.m_rr  = duty8(RearRight_motor_duty);
-    f.m_rl  = duty8(RearLeft_motor_duty);
-    f.sx    = stick8(Stick_input[0]);
-    f.sy    = stick8(Stick_input[1]);
-    f.sr    = stick8(Stick[RUDDER]);
-    f.mode  = Mode;
-    Fast_head = Fast_head + 1;
-    if (Fast_armed && Mode == FLIGHT_MODE && ticks > 3 * FAST_HZ && Fast_head >= FAST_PRE &&
-        (fabsf(Stick_input[0]) >= 0.3f || fabsf(Stick_input[1]) >= 0.3f || fabsf(Stick[RUDDER]) >= 0.3f)) {
-        Fast_armed   = false;
-        Fast_end     = Fast_head + (FAST_N - FAST_PRE);
-        Fast_trig_ms = millis();
-    }
-    if (Fast_head == Fast_end) {
-        // Real spacing from the part after the stick move; the 0.3 s before it was recorded at the same rate
-        Fast_t1 = millis();
-        Fast_t0 = Fast_trig_ms - (uint32_t)((float)(Fast_t1 - Fast_trig_ms) * FAST_PRE / (FAST_N - FAST_PRE - 1));
-    }
-}
-
 void blackbox_sample(void) {
-    fast_sample();
     static uint8_t div = 0;
     if (++div < SAMPLE_DIVIDER) return;
     div = 0;
@@ -335,8 +275,8 @@ static void rec_start(void) {
 static void rec_block(void) {
     if (Pack.n == 0) return;
     Pack.finish(crc_of);
-    // Room for the log lines and the fast burst must be left
-    const uint32_t tail = EVENT_BYTES + FAST_N * sizeof(Fast);
+    // Room for the log lines must be left
+    const uint32_t tail = EVENT_BYTES;
     if (Rec_w + BB_BLOCK + tail > Erased_to) {
         if (!(Rec.flags & 2)) link_log('W', "black box: storage for this flight is full");
         Rec.flags |= 2;
@@ -375,16 +315,10 @@ static void rec_finish(void) {
     // Keep only the flight's own lines, and only what the ring still holds
     if (ev_end - Rec_ev > EVENT_BYTES) Rec_ev = ev_end - EVENT_BYTES;
     Rec.events_len  = ev_end - Rec_ev;
-    const bool fast = Fast_buf && Fast_end != UINT32_MAX && Fast_head >= Fast_end;
-    Rec.fast_size   = fast ? sizeof(Fast) : 0;
-    Rec.fast_rate   = fast ? FAST_HZ : 0;
-    Rec.fast_n      = fast ? FAST_N : 0;
-    Rec.fast_t0_ms  = fast ? Fast_t0 : 0;
-    Rec.fast_t1_ms  = fast ? Fast_t1 : 0;
+    Rec.fast_size = Rec.fast_rate = 0;
+    Rec.fast_n = Rec.fast_t0_ms = Rec.fast_t1_ms = 0;
     uint32_t head   = Rec_off;
     const bool ok   = put_ring(Rec_w, (const uint8_t *)Events, EVENT_BYTES, Rec_ev, Rec.events_len) &&
-                    (!fast || put_ring(Rec_w, (const uint8_t *)Fast_buf, FAST_N * sizeof(Fast),
-                                       (Fast_end - FAST_N) * sizeof(Fast), FAST_N * sizeof(Fast))) &&
                     put(head, (const uint8_t *)&Rec, sizeof(Rec));  // the blanks filled in: now it counts
     Next_off = round_up(Rec_w);
     Next_seq++;
@@ -394,7 +328,7 @@ static void rec_finish(void) {
     }
     link_log('I', "black box: flight %lu saved (%.0f s, %lu KB, slowest page %lu us%s%s)", (unsigned long)Rec.seq,
              Rec.n_samples / (float)SAMPLE_HZ, (unsigned long)(record_bytes(Rec) / 1024), (unsigned long)Page_max_us,
-             fast ? ", with fast tilt burst" : "", Rec.flags ? ", INCOMPLETE" : "");
+             "", Rec.flags & 3 ? ", INCOMPLETE" : "");
 }
 
 // At start: a flight that never ended (battery out, reset) gets its sample count from the blocks that made it
@@ -519,9 +453,6 @@ static void task_blackbox(void *) {
         bool f = flying();
         if (state == IDLE && f) {
             state      = FLYING;
-            Fast_end   = UINT32_MAX;  // new flight: new burst
-            Fast_head  = 0;
-            Fast_armed = true;
             rec_start();
         } else if (state == FLYING && !f) {
             tail_until = millis() + TAIL_MS;
@@ -550,8 +481,6 @@ void blackbox_init(void) {
     Ring_cap     = RING_S * SAMPLE_HZ;
     Ring         = (Sample *)heap_caps_malloc(Ring_cap * sizeof(Sample), MALLOC_CAP_8BIT);
     size_t avail = heap_caps_get_free_size(MALLOC_CAP_8BIT);
-    if (Ring && avail > HEAP_RESERVE + FAST_N * sizeof(Fast))
-        Fast_buf = (Fast *)heap_caps_malloc(FAST_N * sizeof(Fast), MALLOC_CAP_8BIT);
     if (!Ring) {
         link_log('E', "black box: not enough RAM (%u bytes free), recorder off", (unsigned)avail);
         return;
@@ -570,7 +499,7 @@ void blackbox_init(void) {
     }
     Next_seq  = newest + 1;
     Erased_to = Next_off;
-    link_log('I', "black box: recording to flash, %lu flights stored, barometer %s, fast tilt burst %s", (unsigned long)n,
-             baro_ok() ? "ok" : "missing", Fast_buf ? "on" : "off (not enough RAM)");
+    link_log('I', "black box: recording to flash at %d Hz, %lu flights stored, barometer %s", SAMPLE_HZ, (unsigned long)n,
+             baro_ok() ? "ok" : "missing");
     xTaskCreatePinnedToCore(task_blackbox, "TaskBlackbox", 1024 * 6, NULL, 1, NULL, 0);
 }

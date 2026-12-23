@@ -73,7 +73,7 @@ uint8_t telemetry_send(uint8_t* data, uint16_t datalen);
 void send_peer_info(void);
 void link_log(char level, const char* fmt, ...);
 
-#define FW_VERSION "0.11.8"  // shown in the app manifest and stored with each black box flight
+#define FW_VERSION "0.11.9"  // shown in the app manifest and stored with each black box flight
 
 // Flip a sign if the drone moves the wrong way on the first tethered test
 #define STICK_ROLL_SIGN  1.0f

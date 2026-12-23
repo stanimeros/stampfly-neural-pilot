@@ -93,6 +93,7 @@ class _DroneViewState extends State<DroneView> {
       ),
     );
     final nn = d.telemetry['nn']; // null: firmware before 0.9.2, no switch
+    final test = d.telemetry['test']; // null: firmware before 0.11.9, no test flight; '1' during one
     final buttons = Column(
       children: [
         if (nn != null) ...[
@@ -113,6 +114,20 @@ class _DroneViewState extends State<DroneView> {
                 onPressed: connected && mode == 'PARK' ? () => d.control('takeoff') : null,
               ),
             ),
+            // Test flight (fw 0.11.9+): the drone hops, runs its tests and lands by itself (PID flying).
+            // Any stick or turn/up/down press takes over; Land and Kill work as always.
+            if (test != null) ...[
+              const SizedBox(width: 10),
+              Expanded(
+                child: GlowButton(
+                  label: test == '1' ? 'Testing' : 'Test',
+                  icon: Icons.science,
+                  color: Hud.green,
+                  height: 48,
+                  onPressed: connected && mode == 'PARK' && nn != '1' ? () => d.control('test') : null,
+                ),
+              ),
+            ],
             const SizedBox(width: 10),
             Expanded(
               child: GlowButton(

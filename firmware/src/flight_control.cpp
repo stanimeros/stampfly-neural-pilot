@@ -716,10 +716,10 @@ void get_command(void) {
     }
 
     if (Control_mode == ANGLECONTROL) {
-        Roll_angle_command = 0.4 * Stick[AILERON];
+        Roll_angle_command = 0.4 * (Stick[AILERON] + Test_roll);  // Test_*: test flight steps (mission.cpp), 0 otherwise
         if (Roll_angle_command < -1.0f) Roll_angle_command = -1.0f;
         if (Roll_angle_command > 1.0f) Roll_angle_command = 1.0f;
-        Pitch_angle_command = 0.4 * Stick[ELEVATOR];
+        Pitch_angle_command = 0.4 * (Stick[ELEVATOR] + Test_pitch);
         if (Pitch_angle_command < -1.0f) Pitch_angle_command = -1.0f;
         if (Pitch_angle_command > 1.0f) Pitch_angle_command = 1.0f;
     } else if (Control_mode == RATECONTROL) {
@@ -728,7 +728,7 @@ void get_command(void) {
         // USBSerial.printf("%9.6f\n\r", Pitch_rate_reference*180.0f/PI);
     }
 
-    Yaw_angle_command = Stick[RUDDER];
+    Yaw_angle_command = Stick[RUDDER] + Test_yaw;
     if (Yaw_angle_command < -1.0f) Yaw_angle_command = -1.0f;
     if (Yaw_angle_command > 1.0f) Yaw_angle_command = 1.0f;
     // Yaw control: heading hold. The turn buttons (Stick[RUDDER]) turn at YAW_TURN_RATE; released, the nose
@@ -941,6 +941,7 @@ void rate_control(void) {
                 (Thrust0 + z_dot_pid.update(z_dot_err, Interval_time)) * BATTERY_VOLTAGE, Interval_time);
             if (Thrust_command / BATTERY_VOLTAGE > Thrust0 * 1.15f) Thrust_command = BATTERY_VOLTAGE * Thrust0 * 1.15f;
             if (Thrust_command / BATTERY_VOLTAGE < Thrust0 * 0.85f) Thrust_command = BATTERY_VOLTAGE * Thrust0 * 0.85f;
+            Thrust_command += Test_step * Thrust0 * BATTERY_VOLTAGE;  // thrust test steps (mission.cpp), 0 otherwise
 
         } else if (Mode == AUTO_LANDING_MODE) {
             // No floor reading: the climb speed is frozen too (v10 flight 8), so no loop on it, just less than hover

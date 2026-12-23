@@ -7,6 +7,8 @@
 // kept in flash, and every flight that holds its place for a while corrects it a little.
 // Obstacle stop: forward stick is ignored when the front ToF sees something within FRONT_STOP_MM,
 // and the drone tilts back, harder the closer it gets. Front only: no sensors on the sides or back.
+// Test flight ("test" control, parked): hop, a fixed series of thrust, tilt and turn steps, land (see TEST_PLAN).
+// Any pilot input ends the tests; Land and Kill work as always.
 // Failsafes, checked every loop (400 Hz):
 //   kill command or tilt > TILT_KILL_DEG     -> motors off immediately
 //   land command, link lost, hop finished,
@@ -28,6 +30,7 @@
 #define REQ_TAKEOFF 1
 #define REQ_LAND    2
 #define REQ_KILL    3
+#define REQ_TEST    4  // a takeoff as a test flight
 
 #define CLIMB_MS           3000
 #define TILT_KILL_DEG      60.0f
@@ -153,6 +156,80 @@ static void land(const char *reason) {
     link_log('W', "auto land: %s", reason);
 }
 
+// Test flight ("test" control, parked, PID flying): hop, then the steps below one after the other, then land.
+// Recorded by the black box at 100 Hz, for fitting the simulator (thrust per duty, motor lag, tilt and turn response).
+// Any pilot input (pad, turn, up/down) ends the tests at once: the pilot flies on and lands with Land.
+enum { T_REST, T_THRUST, T_ROLL, T_PITCH, T_YAW };
+struct TestPart {
+    uint8_t kind;
+    float amp;          // thrust: part of hover; roll/pitch: stick units (0.32 = full stick); yaw: turn button
+    uint16_t phase_ms;  // +amp, 0, -amp, 0, each this long
+    uint8_t cycles;     // 0: rest for phase_ms
+    const char *name;
+};
+static const TestPart TEST_PLAN[] = {
+    {T_REST, 0, 3000, 0, "rest"},      {T_THRUST, 0.10f, 300, 6, "thrust steps"}, {T_REST, 0, 1000, 0, "rest"},
+    {T_ROLL, 0.16f, 300, 4, "roll steps"}, {T_REST, 0, 1000, 0, "rest"},          {T_PITCH, 0.16f, 300, 4, "pitch steps"},
+    {T_REST, 0, 1000, 0, "rest"},      {T_YAW, 0.5f, 500, 3, "turn steps"},       {T_REST, 0, 2000, 0, "rest"},
+};
+#define TEST_N        (sizeof(TEST_PLAN) / sizeof(TEST_PLAN[0]))
+#define TEST_START_MS (CLIMB_MS + 2000)  // after the hop's climb, settled
+
+volatile float Test_step = 0.0f, Test_roll = 0.0f, Test_pitch = 0.0f, Test_yaw = 0.0f;  // added in flight_control.cpp
+static bool Test_flight          = false;  // this flight is a test flight
+static bool Testing              = false;  // its steps are running
+static int Test_part             = -1;
+static uint32_t Test_t0          = 0;
+
+static void test_outputs(int kind, float v) {
+    Test_step  = kind == T_THRUST ? v : 0.0f;
+    Test_roll  = kind == T_ROLL ? v : 0.0f;
+    Test_pitch = kind == T_PITCH ? v : 0.0f;
+    Test_yaw   = kind == T_YAW ? v : 0.0f;
+}
+
+static void test_stop(const char *why) {
+    if (Test_flight) link_log('I', "test flight: %s", why);
+    Test_flight = Testing = false;
+    Test_part   = -1;
+    test_outputs(T_REST, 0.0f);
+}
+
+static void land(const char *reason);
+
+// Called every loop. The takeoff itself goes through the normal Hop (mission_update).
+static void test_update(void) {
+    if (!Test_flight) return;
+    if (Mode != FLIGHT_MODE) {
+        if (Mode != PARKING_MODE && Mode != INIT_MODE && Mode != AVERAGE_MODE) test_stop("stopped: not flying");
+        else if (!Takeoff_pending && Mode == PARKING_MODE && Last_mode == PARKING_MODE) test_stop("takeoff did not happen");
+        return;
+    }
+    if (Manual) return test_stop("you took control: fly on, land with Land");
+    const uint32_t ft = millis() - Flight_start_ms;
+    if (ft < TEST_START_MS) return;
+    if (!Testing) {
+        Testing   = true;
+        Test_part = -1;
+    }
+    uint32_t t = millis() - Test_t0;
+    if (Test_part < 0 || t >= (TEST_PLAN[Test_part].cycles ? 4u * TEST_PLAN[Test_part].cycles : 1u) * TEST_PLAN[Test_part].phase_ms) {
+        if (++Test_part >= (int)TEST_N) {
+            test_stop("done, landing: pull the black box after it");
+            land("test flight done");
+            return;
+        }
+        Test_t0 = millis();
+        t       = 0;
+        link_log('I', "test: %s", TEST_PLAN[Test_part].name);  // the analysis finds each part by this line
+    }
+    const TestPart &tp = TEST_PLAN[Test_part];
+    static const float shape[4] = {1.0f, 0.0f, -1.0f, 0.0f};
+    test_outputs(tp.kind, tp.cycles ? tp.amp * shape[(t / tp.phase_ms) % 4] : 0.0f);
+}
+
+bool mission_testing(void) { return Testing; }
+
 void mission_request(const char *id) {
     if (strcmp(id, "kill") == 0)
         Request = REQ_KILL;  // kill always wins
@@ -160,6 +237,8 @@ void mission_request(const char *id) {
         if (Request != REQ_KILL) Request = REQ_LAND;
     } else if (strcmp(id, "takeoff") == 0) {
         if (Request == REQ_NONE) Request = REQ_TAKEOFF;
+    } else if (strcmp(id, "test") == 0) {
+        if (Request == REQ_NONE) Request = REQ_TEST;
     } else
         link_log('W', "unknown control '%s'", id);
 }
@@ -346,6 +425,7 @@ bool mission_takeoff_pending(void) { return Takeoff_pending; }
 
 void mission_update(void) {
     uint8_t req = __atomic_exchange_n(&Request, (uint8_t)REQ_NONE, __ATOMIC_SEQ_CST);
+    test_update();
     bool airborne = (Mode == FLIGHT_MODE) || (Mode == AUTO_LANDING_MODE) || (Mode == FLIP_MODE);
 
     // Land or kill while calibrating before a hop: cancel the takeoff, let the calibration finish
@@ -365,7 +445,7 @@ void mission_update(void) {
             land("land command");
         else if (!rc_isconnected())
             land("link lost");
-        else if (!Manual && millis() - Flight_start_ms > CLIMB_MS + (uint32_t)(P_hover * 1000.0f))
+        else if (!Manual && !Test_flight && millis() - Flight_start_ms > CLIMB_MS + (uint32_t)(P_hover * 1000.0f))
             land("hop complete");
         else if (!tof_fresh(TOF_STALE_MS))
             land("height sensor silent");
@@ -375,7 +455,8 @@ void mission_update(void) {
             land("touched down");
         else if (Under_voltage_flag >= UNDER_VOLTAGE_COUNT)
             land("battery low");
-    } else if (req == REQ_TAKEOFF) {
+    } else if (req == REQ_TAKEOFF || req == REQ_TEST) {
+        const bool test = req == REQ_TEST;
         if (Mode != PARKING_MODE)
             link_log('W', "takeoff refused: not parked (%s)", mode_name(Mode));
         else if (!rc_isconnected())
@@ -390,7 +471,13 @@ void mission_update(void) {
             link_log('W', "takeoff refused: already calibrating");
         else if (blackbox_busy())
             link_log('W', "takeoff refused: black box is saving or sending, try again in a moment");
+        else if (test && Nn_selected)
+            link_log('W', "test flight refused: switch the pilot to PID first");
         else {
+            if (test) {
+                Test_flight = true;
+                link_log('I', "test flight: hop, tests, land. Touch any control to take over");
+            }
             Takeoff_pending = true;
             level_load();
             if (Calibrated_ms && millis() - Calibrated_ms < QUICK_MS)
@@ -444,8 +531,10 @@ void mission_update(void) {
     }
     if (near != blocked) {
         blocked = near;
-        if (near)
+        if (near) {
             link_log('W', "obstacle ahead %.2f m: forward blocked", front / 1000.0f);
+            if (Testing) test_stop("stopped: obstacle ahead, fly it away and land with Land");
+        }
         else if (Mode == FLIGHT_MODE || Mode == AUTO_LANDING_MODE)
             link_log('I', "path ahead clear");
     }
@@ -465,10 +554,10 @@ void mission_update(void) {
 int mission_telemetry(char *buf, size_t len) {
     bool flying = (Mode == FLIGHT_MODE) || (Mode == AUTO_LANDING_MODE);
     float ft    = flying ? (millis() - Flight_start_ms) / 1000.0f : 0.0f;
-    int n = snprintf(buf, len, "mode=%s;alt=%.3f;ref=%.2f;bat=%.2f;roll=%.1f;pitch=%.1f;yaw=%.1f;front=%d;ft=%.1f;link=%d;nn=%d;vx=%.2f;vy=%.2f;fq=%d;hold=%d",
+    int n = snprintf(buf, len, "mode=%s;alt=%.3f;ref=%.2f;bat=%.2f;roll=%.1f;pitch=%.1f;yaw=%.1f;front=%d;ft=%.1f;link=%d;nn=%d;vx=%.2f;vy=%.2f;fq=%d;hold=%d;test=%d",
                      Takeoff_pending ? "PREP" : mode_name(Mode), (float)Altitude2, flying ? (float)Alt_ref : (float)P_alt, (float)Voltage,
                      Roll_angle * (float)RAD_TO_DEG, Pitch_angle * (float)RAD_TO_DEG, Yaw_angle * (float)RAD_TO_DEG,
                      (int)Front_mm, ft, (int)rc_isconnected(), (int)Nn_selected, (float)Flow_vx, (float)Flow_vy,
-                     Flow_ok ? (Flow_good ? Flow_quality : 0) : -1, (int)Holding);
+                     Flow_ok ? (Flow_good ? Flow_quality : 0) : -1, (int)Holding, (int)Test_flight);
     return n < (int)len ? n : (int)len - 1;
 }

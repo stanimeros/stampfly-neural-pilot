@@ -16,7 +16,7 @@ static const uint8_t BB_FIELDS[] = {4, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1,
                                     1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1};
 #define BB_N_FIELDS  sizeof(BB_FIELDS)
 #define BB_MASK      ((BB_N_FIELDS + 7) / 8)
-#define BB_T_STEP    40  // ms between samples: the time counts as changed only when it differs from this
+#define BB_T_STEP    12  // ms between samples (100 Hz nominal, ~80 real): the time counts as changed only when it differs
 
 static inline uint32_t bb_field(const uint8_t *p, uint8_t n) {
     return n == 1 ? p[0] : n == 2 ? (uint32_t)(p[0] | p[1] << 8)
