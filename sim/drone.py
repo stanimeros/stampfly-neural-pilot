@@ -202,7 +202,9 @@ class Sim3D(height.Sim):
         self.A_p[m] = A_PITCH * self._u(0.7, 1.3, m, 1)
         self.A_y[m] = A_YAW * self._u(0.7, 1.4, m, 1)
         self.D_rp[m] = self._u(0.0, 8.0, m, 3.0)
-        self.k_flap[m] = K_FLAP * self._u(0.6, 1.5, m, 1)
+        # 0.6-3 x: the v11 swings (fw 0.11.12, flight 7) fit ~2x on roll while steps and manual flights fit 1x; no single
+        # value matches all, so the pilot trains on the whole range
+        self.k_flap[m] = K_FLAP * self._u(0.6, 3.0, m, 1)
         self.D_y[m] = self._u(0.5, 6.0, m, 2.0)
         # off-centre weight / bent arms: small constant tilt push; motor-to-motor strength (FR+RL vs FL+RR seen)
         self.bias_p[m] = self._u(-3, 3, m, 0)

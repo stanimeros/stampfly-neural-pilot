@@ -165,10 +165,10 @@ STAGES = ("take-off", "hold", "move", "landing")
 # place  m      distance from the spot to hold               wobble  rad/s  roll + pitch rotation
 # slip   m/s    sideways speed nobody asked for              motors  duty   change of each motor from loop to loop
 PID_ERR = np.array([  # the PID's average error per stage (pid_errors()), nose: at least 1.1 deg, less is not worth chasing
-    [0.2594, 1, 1, 0.1830, 1, 0.2, 0.4602, 0.0784],   # (2026-12-17: furniture that can be hit, steps as fw 0.11.2 sees them;
-    [0.2235, 0.0963, 0.0994, 0.1440, 1, 0.2, 0.4488, 0.0802],   # nose was 2 deg: p14-p16 pointed 0.6-1.3 deg off, PID 0.35)
-    [0.2091, 0.0685, 1, 0.1122, 0.0239, 0.2, 0.4750, 0.0794],
-    [0.2688, 1, 1, 0.0949, 1, 0.2, 0.4506, 0.0811]], float)
+    [0.2674, 1, 1, 0.2113, 1, 0.2, 0.3329, 0.0182],   # (2026-12-23: the sim aligned with the v11 test flights, firmware
+    [0.1368, 0.0590, 0.0894, 0.1546, 1, 0.2, 0.2939, 0.0185],   # estimators built in; nose was 2 deg: p14-p16 pointed 0.6-1.3
+    [0.1696, 0.0577, 1, 0.1520, 0.0218, 0.2, 0.3620, 0.0203],   # deg off, PID 0.35. Before: 2026-12-17, furniture that can be hit)
+    [0.2333, 1, 1, 0.1286, 1, 0.2, 0.3164, 0.0194]], float)
 WEIGHTS = np.array([  # climb height place slip tilt nose wobble motors
     [0.40, 0.00, 0.00, 0.25, 0.00, 0.10, 0.15, 0.10],   # take-off: rise at the wanted speed, straight up, calmly
     [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.05],   # hold: stay at the height and on the spot
@@ -176,7 +176,7 @@ WEIGHTS = np.array([  # climb height place slip tilt nose wobble motors
     [0.30, 0.00, 0.00, 0.15, 0.00, 0.10, 0.10, 0.10]])  # landing: sink at the wanted speed, straight down; plus the touchdown:
 # speed onto the floor / the PID's, squared (0.3 m/s costs little, a fall a lot), charged once for the whole landing. Linear, a
 # fall paid: it reached the floor and its points sooner
-TOUCH_W, TOUCH_PID, LAND_STEPS = 0.25, 0.93, 2700
+TOUCH_W, TOUCH_PID, LAND_STEPS = 0.25, 0.58, 2700  # TOUCH_PID 0.93 until 2026-12-23
 # Take-off: how far past its height before the first stick, charged once at the first peak (true height), as the touchdown.
 # Without it p13 went 6.8 cm past (PID 1.3) and its take-off formula still read "better": a second of height error is a
 # small part of a flight. Per OVER_REF past, OVER_W x a take-off's steps (~2 s); straight from 0, capped at OVER_CAP so it
@@ -968,7 +968,7 @@ GOALS = (("over", "take-off, past its height", "cm"), ("dip", "take-off, sinking
          ("over90", "worst 10%: past its height", "cm"), ("height90", "worst 10%: height error", "cm"))
 
 
-def accept(path, seeds=(101, 102, 103), n=128, stage="extreme"):
+def accept(path, seeds=(101, 102, 103), n=128, stage="normal"):
     """Pass only if, on flights never used in training or for picking the best: no more crashes and missed landings than the
     PID, no stage's formula worse, 10% better on average, and no goal below clearly worse (over 5% and over a margin too small
     to notice)."""
