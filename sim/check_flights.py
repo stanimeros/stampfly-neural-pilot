@@ -50,7 +50,7 @@ def thrust_push(duty, vbat):
     return (duty / S.hover_duty(vbat) - 1) / 0.15
 
 
-def fly(seg, n=8, rot_noise=None, seed=1):
+def fly(seg, n=8, rot_noise=None, seed=1, k_flap=None):
     t = seg.t.to_numpy() - seg.t.iloc[0]
     loops = int(t[-1] * S.LOOP_HZ)
     idx = np.searchsorted(t, np.arange(loops) / S.LOOP_HZ, side="right") - 1
@@ -58,6 +58,8 @@ def fly(seg, n=8, rot_noise=None, seed=1):
     s.hold.on = "hold" in seg and bool(seg.hold.any())  # firmware before 0.10.0 had none
     if rot_noise is not None:
         s.rot_noise_scale = rot_noise
+    if k_flap is not None:
+        s.k_flap[:] = k_flap
     s.z[:] = s.z_est[:] = seg.alt.iloc[0]
     s.stick_left[:] = s.xy_left[:] = 1e9
     c = P.FirmwarePID3D(n)
@@ -76,7 +78,7 @@ def fly(seg, n=8, rot_noise=None, seed=1):
         pilot(i)
         s.step4(c(s))
         if i % 13 == 0:  # ~25 Hz like the black box
-            out.append(np.degrees(np.stack([s.roll, s.pitch, s.p, s.q, s.r], 1)))
+            out.append(np.degrees(np.stack([s.roll_m, s.pitch_m, s.p_m, s.q_m, s.r_m], 1)))  # what the black box logs
             hgt.append(np.stack([s.z_est - c.height.alt_ref, thrust_push(c.duty.mean(1), s.v_oc - 0.08)], 1))
     out, hgt = np.array(out), np.array(hgt)  # T x n x 5, T x n x 2
     ts = np.arange(len(out)) * 13 / S.LOOP_HZ
