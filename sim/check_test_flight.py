@@ -54,6 +54,7 @@ def simulate(part, t0, t1, real, n=8, fw_alt=True, fw_ahrs=True, over=None, alt_
     start = t0 - 1.0
     seg = real[(real.t >= start) & (real.t <= t1)]
     s = S.Sim3D(n, 1, randomize=False)
+    s.fw_alt = s.fw_ahrs = None  # set below when wanted, started at the real drone's state
     s.hold.on = "hold" in seg and bool(seg.hold.any())
     if fw_ahrs:  # the PID holds the firmware's attitude estimate, and the black box logs it
         s.roll[:], s.pitch[:] = np.radians(seg.roll.iloc[0]), np.radians(seg.pitch.iloc[0])

@@ -18,6 +18,7 @@ Sensors: gyro (noise, 3 ms filter like the firmware), attitude estimate (true + 
 import numpy as np
 
 from sim import height
+from sim.firmware_alt import TOF_LATE
 from sim.height import G, hover_duty
 
 LOOP_HZ = 1 / height.DT
@@ -40,8 +41,9 @@ STICK_PITCH_SIGN = -1.0  # rc.hpp
 YAW_TURN_RATE, YAW_HOLD_KP, YAW_HOLD_MAX = np.radians(90), 2.0, np.radians(60)
 MAX_TILT_REF = np.radians(30)
 TILT_CRASH = np.radians(60)     # mission.cpp kills the motors past this
-# Extra delay between a command and the motors, in loops, beyond the one loop above: 2 (6 ms; ESC and motor driver)
-# by default, fitted on the v11 test flights' thrust steps (1 or 3 loops: 6x / 4x the error of 2). The pilot network needs it: on the real drone (fw 0.7.1, flights 8-9) h4 rocked at ~5 Hz,
+# Delay between a command and the motors, in loops, beyond the one loop above: DELAY_LOOPS 2 (6 ms; ESC and motor
+# driver), fitted on the v11 test flights' thrust steps (1 or 3 loops: 6x / 4x the error of 2). delay_range adds more
+# per drone, for the pilot network: on the real drone (fw 0.7.1, flights 8-9) h4 rocked at ~5 Hz,
 # +-10 deg within 0.7 s, which this sim reproduces with 12-18 ms extra (its output is applied a loop late, plus ESC,
 # IMU and attitude filter delays the PID never showed). Training draws each drone's delay and motor lag at random.
 DELAY_LOOPS = 2
@@ -78,6 +80,8 @@ VZ_LATE = (0.08, 0.15)  # s, on top of the height's lag, whenever lag_range is s
 SURF_H, SURF_LEFT, SURF_EVERY, SURF_SMALL = (0.08, 0.6), 0.1, 4.0, 0.15
 SURF_SHARP, SURF_FAST, SURF_SLOW = 0.7, (0.02, 0.08), (0.1, 0.5)
 SURF_BESIDE = (0.2, 0.8)  # s beside the edge
+SURF_SLIDE = 0.5  # m/s: over a sloping edge (the slow check's case) the reading slides, under the 150 mm-per-reading jump
+                  # the edge check catches at once (sensor.cpp EDGE_MM); what the firmware's own height filter is fed
 # Floor sensor (PMW3901, firmware flow.cpp): a speed over the floor every FLOW_EVERY loops, FLOW_LATE loops old, scale and
 # noise per drone; blind now and then (v9 flight 2: 10% of the time), below 8 cm and above 2 m.
 FLOW_EVERY, FLOW_LATE, FLOW_SCALE, FLOW_NOISE = 6, (2, 12), (0.85, 1.15), 0.05
@@ -144,8 +148,18 @@ class PosHold:
 class Sim3D(height.Sim):
     """Adds roll/pitch/yaw and four motors to height.Sim (whose height, battery, air, hits and sensors it reuses)."""
 
-    def __init__(self, n, seed=0, randomize=True, hits=None):
+    def __init__(self, n, seed=0, randomize=True, hits=None, firmware=True):
+        """firmware: the PID / pilot sees the firmware's own height and attitude estimates (firmware_alt.py,
+        firmware_ahrs.py; fitted on the v11 test flights) instead of the older delay-and-noise sensor models."""
+        self.fw_alt = self.fw_ahrs = None
         super().__init__(n, seed, randomize, hits)
+        if firmware:
+            from sim.firmware_ahrs import FirmwareAhrs
+            from sim.firmware_alt import FirmwareAlt
+            self.fw_alt, self.fw_ahrs = FirmwareAlt(n, self.rng), FirmwareAhrs(n, self.rng)
+            self.fw_alt.late[:] = np.minimum(TOF_LATE + self.lag, 99).astype(int)  # the first reset ran before it existed
+            self.lag[:] = self.lag_v[:] = 0
+            self.hfresh[:] = True  # both start from the drones' state at the first step
 
     def reset(self, m):
         if not hasattr(self, "roll"):
@@ -170,7 +184,8 @@ class Sim3D(height.Sim):
             # surface height below, time to the next edge, error of the height reading: wanted, now, slow copy
             self.surf, self.surf_t, self.surf_fix = np.zeros(n), np.zeros(n), np.zeros(n)
             self.surf_goal, self.surf_rest, self.surf_err, self.surf_slow = (np.zeros(n) for _ in range(4))
-            self.surf_edge, self.surf_small = np.zeros(n, bool), np.zeros(n, bool)
+            self.surf_edge, self.surf_small, self.surf_sharp = np.zeros(n, bool), np.zeros(n, bool), np.zeros(n, bool)
+            self.surf_seen = np.zeros(n)
             self.surf_hit, self.beside_t = np.zeros(n), np.zeros(n)  # height of what it can hit, time left beside it
             self.hold = PosHold(n)
             self.slope = np.zeros((n, 2))  # roll, pitch of what it stands on (rad)
@@ -194,22 +209,25 @@ class Sim3D(height.Sim):
         self.bias_q[m] = self._u(-3, 3, m, 0)
         self.bias_r[m] = self._u(-1, 1, m, 0)
         self.k_mot[m] = self.rng.uniform(0.94, 1.06, (k, 4)) if self.randomize else 1.0
-        self.rot_tau[m] = self._u(0.015, 0.04, m, 0.025)  # motor lag for the differences (fitted ~20 ms + delay)
-        # delay_range = (lo, hi) loops of extra delay, set by whoever runs the sim (default the fitted 2); with randomize,
-        # slower motors too
+        # motor spin-up lag (all motors). Was 25 ms (fitted ~20 ms + delay on old bursts); the v11 thrust steps fit 50 ms
+        # with 2 loops of delay (25 ms: 11x the error)
+        self.rot_tau[m] = self._u(0.035, 0.07, m, 0.05)
+        # the fitted DELAY_LOOPS, plus delay_range = (lo, hi) loops more per drone, set by whoever runs the sim (default none)
         self.blind[m] = self.rng.uniform(*BLIND, k) if self.randomize else np.mean(BLIND)
-        lo, hi = getattr(self, "delay_range", (DELAY_LOOPS, DELAY_LOOPS))
-        self.delay[m] = self.rng.integers(lo, hi + 1, k)
-        if hi > 0 and self.randomize:
-            self.rot_tau[m] = self.rng.uniform(0.015, 0.05, k)
+        lo, hi = getattr(self, "delay_range", (0, 0))
+        self.delay[m] = DELAY_LOOPS + self.rng.integers(lo, hi + 1, k)
         lo, hi = getattr(self, "lag_range", (0.0, 0.0))
         lag = self.rng.uniform(lo, hi, k) * LOOP_HZ if hi > 0 else np.zeros(k)
         self.lag[m] = np.round(lag)
         self.lag_v[m] = np.round(lag + (self.rng.uniform(*VZ_LATE, k) * LOOP_HZ if hi > 0 else 0))
+        if getattr(self, "fw_alt", None) is not None:  # the firmware's estimate: lag_range is ToF delay on top of the fitted
+            self.fw_alt.late[m] = np.minimum(TOF_LATE + self.lag[m], 99).astype(int)
+            self.lag[m] = self.lag_v[m] = 0  # (the older lag model's output is replaced anyway)
         self.hfresh[m] = True
-        for a in (self.surf, self.surf_fix, self.surf_goal, self.surf_rest, self.surf_err, self.surf_slow, self.surf_hit, self.beside_t):
+        for a in (self.surf, self.surf_fix, self.surf_goal, self.surf_rest, self.surf_err, self.surf_slow, self.surf_hit, self.beside_t,
+                  self.surf_seen):
             a[m] = 0
-        self.surf_edge[m] = False
+        self.surf_edge[m] = self.surf_sharp[m] = False
         self.surf_t[m] = self.rng.exponential(SURF_EVERY, k)
         self.acc[m] = self.acc_m[m] = 1.0
         self.tick[m] = self.rng.integers(0, PAUSE_EVERY * len(PAUSE_LOOPS), k)
@@ -263,6 +281,10 @@ class Sim3D(height.Sim):
         if self.hfresh.any():  # new episode: the past is the start (after e2e_start moved it to the floor)
             g = self.hfresh
             self.hbuf[:, g, 0], self.hbuf[:, g, 1] = self.z_est[g], self.vz_est[g]
+            if getattr(self, "fw_alt", None) is not None:
+                self.fw_alt.reset(g, self.z, self.vz)
+            if getattr(self, "fw_ahrs", None) is not None:
+                self.fw_ahrs.reset(g, self.roll, self.pitch, self.yaw)
             self.hfresh[:] = False
         self.z_est = self.hbuf[self.hpos, :, 0].copy()  # the undelayed estimate, which the sensor model holds between readings
         v = self.vbat(duty4.mean(1))
@@ -347,7 +369,9 @@ class Sim3D(height.Sim):
         if getattr(self, "surfaces", False):
             self._surfaces(1 / LOOP_HZ)
         if getattr(self, "fw_alt", None) is not None:  # the firmware's own estimate (firmware_alt.py) instead of the lags
-            seen = self.z + (self.surf_err if getattr(self, "surfaces", False) else 0.0)
+            # over furniture: the reading the firmware's edge check passes on (sensor.cpp: Range + Surface_offset_mm,
+            # _surfaces' surf_seen). Not surf_err: that models the older estimate's error, not the sensor's.
+            seen = self.z + (self.surf_seen if getattr(self, "surfaces", False) else 0.0)
             self.z_est, self.vz_est_n = self.fw_alt.step(seen, self.acc, 1 / LOOP_HZ, ~paused)
         self.acc_m = self.acc.copy()
         for a, x in before.items():
@@ -394,7 +418,9 @@ class Sim3D(height.Sim):
             self.surf_small = np.where(on, h < SURF_SMALL, self.surf_small)
             left = np.where(self.surf_small, -h, left)
             self.surf_rest = np.where(on, left, np.where(off, 0.0, self.surf_rest))                # what stays wrong after
-            self.surf_fix = np.where(edge, np.where(self.rng.random(k) < SURF_SHARP, self.rng.uniform(*SURF_FAST, k), self.rng.uniform(*SURF_SLOW, k)), self.surf_fix)
+            sharp = self.rng.random(k) < SURF_SHARP
+            self.surf_sharp = np.where(edge, sharp, self.surf_sharp)
+            self.surf_fix = np.where(edge, np.where(sharp, self.rng.uniform(*SURF_FAST, k), self.rng.uniform(*SURF_SLOW, k)), self.surf_fix)
             self.beside_t = np.where(off & (self.rng.random(k) < 0.5), self.rng.uniform(*SURF_BESIDE, k), np.where(on, 0.0, self.beside_t))
             # only flying onto it: once the pilot took it down there, leaving must not put it back (p18: half of its crashes)
             self.surf_hit = np.where(on, h, self.surf_hit)
@@ -406,6 +432,10 @@ class Sim3D(height.Sim):
         self.surf_goal = np.where(self.surf_fix <= 0, self.surf_rest, self.surf_goal)
         self.surf_err += (self.surf_goal - self.surf_err) * dt / 0.05
         self.surf_slow += (self.surf_err - self.surf_slow) * dt / 0.1
+        # the reading the firmware's height filter gets (fw_alt): a sharp edge is caught on the reading it appears in, so
+        # only what stays wrong; a sloping one slides toward the jump until the slow check catches it
+        slide = self.surf_seen + np.clip(self.surf_goal - self.surf_seen, -SURF_SLIDE * dt, SURF_SLIDE * dt)
+        self.surf_seen = np.where(self.surf_sharp | (self.surf_fix <= 0), self.surf_rest, slide)
         self.z_est = self.z_est + self.surf_err
         self.vz_est_n = self.vz_est_n + np.clip((self.surf_err - self.surf_slow) / 0.1, -1.5, 1.5)
 

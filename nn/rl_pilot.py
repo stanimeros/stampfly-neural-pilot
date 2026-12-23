@@ -60,8 +60,10 @@ ANGLE_KP, ALT_KP = 5.0, 0.38   # tilt error -> wanted rotation, height error -> 
 # Extra command-to-motor delay drawn per drone, in loops. 0 = its output drives the motors in the same loop, as the PID's:
 # the firmware must run it before the motors are written, every loop (until 0.9.6 it ran after them, every 2nd loop).
 DELAY = (0, 1)
-HEIGHT_LAG = (0.0, 0.12)  # s, late height reading per drone (sim/drone.py MAX_LAG_S). Real take-offs (v10 flights 1-2: first peak
-                          # 40-42 cm, lowest after it 32-39) match 0-0.04; at 0.16 the same hop peaks at 56. Until p10: 0.08-0.25
+# s, height reading later than the real drone's, per drone. Since 2026-12-23 on top of the firmware's own estimate
+# (sim/firmware_alt.py: ToF 67 ms late, fitted on the v11 test flights); before, the whole lag of an older model: real
+# take-offs (v10 flights 1-2: first peak 40-42 cm, lowest after it 32-39) matched 0-0.04 there. Until then: 0-0.12
+HEIGHT_LAG = (0.0, 0.04)
 DRONES, ROUND = 512, 256  # flown at once (farm.SHARD each), steps between updates: the same on every machine
 EVAL_EVERY = 1_000_000
 CRASH = 800.0             # more than it can lose by staying up (~670 steps of look-ahead), so a crash is never the way out
@@ -139,7 +141,7 @@ def truth(s, c):
     ph = s.phase
     return np.clip(np.concatenate([np.stack([
         s.z, s.vz / 0.5, (c.z_hold - s.z) / 0.3, s.roll / 0.2, s.pitch / 0.2, s.p / 3, s.q / 3, s.r / 3, s.u, s.v,
-        s.air, (s.u_h - 1) * 10, s.ex - 1.8, s.lag / 50, s.lag_v / 50, s.delay / 5, s.bias_p / 3, s.bias_q / 3,
+        s.air, (s.u_h - 1) * 10, (s.ex - 1.0) * 4, (s.fw_alt.late - S.TOF_LATE) / 15 if s.fw_alt is not None else s.lag / 50, s.lag_v / 50, s.delay / 5, s.bias_p / 3, s.bias_q / 3,
         s.rot_tau * 20, s.t / EPISODE_S, (s.hit_left > 0) * 1.0, s.on_ground * 1.0,
         s.surf_err / 0.3, *s.hold.true_err.T / 0.3, *s.air_xy.T / 0.2, s.flow_k * 5 - 5, s.hold.set * 1.0,
         # how far its take-off height still is (0.5-0.8 m per flight): without it the critic could not see the overshoot

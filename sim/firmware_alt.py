@@ -18,6 +18,7 @@ TOF_EVERY = 15  # loops between bottom ToF readings (~22 Hz at 330 Hz)
 TOF_LATE = 22   # loops (~67 ms): the reading is the height this long ago. Fit 2026-12-23 on v11 flights 2-3: the logged
                 # height and climb speed come 120-125 and 240-275 ms after the accelerometer, the sim 115-130 and 235-250
 TOF_NOISE = 0.003  # m
+RING = 100  # loops of past height kept: room for TOF_LATE plus a per-drone extra (Sim3D lag_range)
 Q1, Q2, R, BETA = 0.1 * 0.1, 1.0 * 1.0, 0.004 * 0.004, -0.01
 
 
@@ -36,7 +37,8 @@ class Lowpass:
 class FirmwareAlt:
     def __init__(self, n, rng, tof_every=TOF_EVERY, tof_late=TOF_LATE, noise=TOF_NOISE):
         self.n, self.rng, self.every, self.late, self.noise = n, rng, tof_every, tof_late, noise
-        self.ring = np.zeros((tof_late + 1, n))
+        self.ring = np.zeros((RING, n))
+        self.late = np.full(n, tof_late)  # per drone; Sim3D adds its lag_range on top
         self.pos = 0
         self.count = rng.integers(0, tof_every, n)
         self.tof = np.zeros(n)
@@ -47,16 +49,28 @@ class FirmwareAlt:
 
     def reset(self, m, z, vz=0.0, settle_loops=660, dt=1 / 330):
         """Start drones m at height z (climbing at vz), as if they had been hovering there for a while."""
-        z = np.broadcast_to(z, (self.n,))[m]
+        z = np.broadcast_to(z, (self.n,))[m]  # z, vz: one value or one per drone (all n)
+        vz = np.broadcast_to(vz, (self.n,))[m]
         self.ring[:, m] = z
         self.tof[m] = z
         self.alt_f.x[m], self.azd_f.x[m], self.az_f.x[m] = z, 0, 0
-        self.alt[m], self.vel[m], self.bias[m] = z, vz, 0
-        self.P[m] = np.eye(3) * 100.0  # Alt_kalman::reset
         self.dt_acc[m] = 0
-        for _ in range(settle_loops):  # let P settle (it does in the first seconds of every flight)
-            self._kalman(self.tof, np.zeros(self.n), np.full(self.n, dt), m)
+        self.P[m] = self._settled_P(settle_loops, dt)  # Alt_kalman::reset (P = 100 I), then the first seconds of a flight
         self.alt[m], self.vel[m], self.bias[m] = z, vz, 0
+
+    _P_cache = {}
+
+    @classmethod
+    def _settled_P(cls, loops, dt):
+        """P after `loops` updates from Alt_kalman::reset: the same for every drone, so worked out once."""
+        if (loops, dt) not in cls._P_cache:
+            one = cls(1, np.random.default_rng(0))
+            one.P[:] = np.eye(3) * 100.0
+            on = np.ones(1, bool)
+            for _ in range(loops):
+                one._kalman(one.tof, np.zeros(1), np.full(1, dt), on)
+            cls._P_cache[(loops, dt)] = one.P[0].copy()
+        return cls._P_cache[(loops, dt)]
 
     def step(self, z_true, acc_g, dt, active=None):
         """One loop: the true height (m) and the accelerometer's push (g, 1 hovering). active: drones whose loop runs."""
@@ -69,7 +83,7 @@ class FirmwareAlt:
         self.count -= run
         fresh = run & (self.count <= 0)
         if fresh.any():
-            seen = self.ring[(self.pos - self.late) % len(self.ring)]
+            seen = self.ring[(self.pos - self.late) % len(self.ring), np.arange(self.n)]
             read = np.round((seen + self.rng.normal(0, self.noise, self.n)) * 1000) / 1000  # mm
             self.tof = np.where(fresh, read, self.tof)
             self.count = np.where(fresh, self.every, self.count)
