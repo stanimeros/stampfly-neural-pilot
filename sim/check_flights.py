@@ -1,18 +1,23 @@
 """Does the 3D simulator behave like the real drone? Fly the logged sticks through the simulated firmware PID and compare.
 
-For every flight in logs/blackbox/: how much it tilts and rotates (sd of roll, pitch, p, q, r), and how the tilt
+For every flight in logs/blackbox/ but the test flights: how much it tilts and rotates (sd of roll, pitch, p, q, r), and how the tilt
 follows the stick (gain and delay of roll/pitch vs the stick's tilt target). Same numbers from the black box.
 
     .venv/bin/python -m sim.check_flights          # compare
     .venv/bin/python -m sim.check_flights --fit    # search the restoring-push and turbulence strengths that match best
 """
+import pathlib
 import sys
+import warnings
 
 import numpy as np
 
 from pid import firmware_pid as P
 from sim import drone as S
 from sim import flightlog as fl
+from sim.fit_test_flight import parts
+
+warnings.filterwarnings("ignore", "Mean of empty slice", RuntimeWarning)  # flights without stick moves: no gain
 
 def load(path):
     seg = max(fl.segments(fl.load(path)), key=len)
@@ -73,7 +78,9 @@ def fly(seg, n=8, rot_noise=None, seed=1, k_flap=None):
         s.v_oc[:] = cols["vbat"][i] + 0.08
 
     pilot(0)
+    s.vz[:] = seg.vz.iloc[0] if "vz" in seg else 0.0  # the estimators start from this state at the first step (hfresh)
     c.reset(np.ones(n, bool), s)
+    c.height.alt_ref[:] = seg.alt_ref.iloc[0]  # the real one may still be climbing to its hop height (the slow creep)
     for i in range(loops):
         pilot(i)
         s.step4(c(s))
@@ -89,7 +96,8 @@ def fly(seg, n=8, rot_noise=None, seed=1, k_flap=None):
 
 
 def main(fit=False):
-    flights = fl.flight_files()
+    # test flights (app Test button) fly steps that are not in the sticks: sim/check_test_flight.py compares those
+    flights = [f for f in fl.flight_files() if not parts(pathlib.Path(f))]
     def real_stats(f):
         d = load(f)
         return stats(d.t.to_numpy(), *[d[k].to_numpy() for k in ("roll", "pitch", "p", "q", "r", "stick_x", "stick_y")],
@@ -99,10 +107,13 @@ def main(fit=False):
     keys = list(next(iter(real.values())))
     mean = lambda d: {k: np.nanmean([v[k] for v in d.values()]) for k in keys}
     fmt = lambda d: "  ".join(f"{k} {d[k]:6.2f}" for k in keys)
-    print("real drone :", fmt(mean(real)))
     if not fit:
-        print("sim        :", fmt(mean({f: fly(load(f)) for f in flights})))
+        sim = {f: fly(load(f)) for f in flights}
+        for f in flights:
+            print(f"{pathlib.Path(f).parent.name}/{pathlib.Path(f).stem}\n  real :", fmt(real[f]), "\n  sim  :", fmt(sim[f]))
+        print("mean\n  real :", fmt(mean(real)), "\n  sim  :", fmt(mean(sim)))
         return
+    print("real drone :", fmt(mean(real)))
     for k in (S.K_FLAP,):
         for sc in (1.0, 3.0, 6.0, 10.0, 15.0):
             print(f"sim flap {k:5.0f} turb x{sc}:", fmt(mean({f: fly(load(f), rot_noise=sc) for f in flights})))

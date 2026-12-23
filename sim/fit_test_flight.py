@@ -28,6 +28,9 @@ NOW = {"ex": "0.8-1.3 (1.0)", "tau": "20-70 ms (35)", "roll": f"{drone.A_ROLL:.0
 def parts(csv: pathlib.Path) -> dict:
     """{part name: (t0, t1)} from the events, times as in the CSV."""
     lines = [ln.split(None, 1) for ln in (csv.with_name(csv.stem + "-events.txt")).read_text().splitlines() if ln.strip()]
+    # the events file also keeps lines from before this recording (an earlier flight's test): only the ones inside it
+    t_first = float(pd.read_csv(csv, usecols=["t"], nrows=1).t.iloc[0])
+    lines = [(t, txt) for t, txt in lines if float(t) >= t_first]
     marks = [(float(t), txt.split("test: ", 1)[1]) for t, txt in lines if "I|test: " in txt]
     ends = [float(t) for t, txt in lines if "test flight:" in txt and "hop, tests" not in txt]
     out = {}

@@ -23,8 +23,6 @@ from sim.firmware_ahrs import FirmwareAhrs
 # Same as TEST_PLAN in firmware/src/mission.cpp: (amplitude, phase s, cycles)
 PLAN = {"thrust": (0.10, 0.3, 6), "roll": (0.16, 0.3, 4), "pitch": (0.16, 0.3, 4), "turn": (0.5, 0.5, 3),
         "roll_swing": (0.24, 0.6, 2), "pitch_swing": (0.24, 0.6, 2)}  # swings: fw 0.11.12+
-STICK_EQ = 0.6823  # app stick whose shaped value (rc.cpp: 0.32 * (0.5 x + 0.5 x^3)) is 0.16, the test's half stick
-STICK_EQ_SWING = 0.8611  # ... is 0.24, the swings' 3/4 stick
 WINDOW = 0.6       # s of response after each step
 AT_MS = (50, 100, 150, 200, 300, 450)
 
@@ -51,20 +49,20 @@ def average_step(t, y, starts_up, starts_down):
     return [m[int(ms / 5)] for ms in AT_MS], np.std(rows, 0)[[int(ms / 5) for ms in AT_MS]] / np.sqrt(len(rows))
 
 
-def simulate(part, t0, t1, real, n=8, fw_alt=True, fw_ahrs=True, over=None, alt_kw=None, ahrs_kw=None):
+def simulate(part, t0, t1, real, n=8, over=None, alt_kw=None, ahrs_kw=None):
     """The simulated drone flying this part, from 1 s before it: times and the measured channels."""
     amp, phase, cycles = PLAN[part]
     start = t0 - 1.0
     seg = real[(real.t >= start) & (real.t <= t1)]
     s = S.Sim3D(n, 1, randomize=False)
-    s.fw_alt = s.fw_ahrs = None  # set below when wanted, started at the real drone's state
-    s.hold.on = "hold" in seg and bool(seg.hold.any())
-    if fw_ahrs:  # the PID holds the firmware's attitude estimate, and the black box logs it
-        s.roll[:], s.pitch[:] = np.radians(seg.roll.iloc[0]), np.radians(seg.pitch.iloc[0])
-        s.yaw[:] = np.radians(seg.yaw.iloc[0])
-        s.fw_ahrs = FirmwareAhrs(n, s.rng, **(ahrs_kw or {}))
-        s.fw_ahrs.reset(np.ones(n, bool), s.roll, s.pitch, s.yaw)
-        s.roll_m[:], s.pitch_m[:], s.yaw_m[:] = s.roll, s.pitch, s.yaw
+    s.fw_alt = s.fw_ahrs = None  # made again below (alt_kw, ahrs_kw: settings to try), started at the real drone's state
+    s.hold.on = "hold" in seg and bool(seg.hold.any())  # the test steps run with position hold on (fw 0.11.9+)
+    # the PID holds the firmware's attitude estimate, and the black box logs it
+    s.roll[:], s.pitch[:] = np.radians(seg.roll.iloc[0]), np.radians(seg.pitch.iloc[0])
+    s.yaw[:] = np.radians(seg.yaw.iloc[0])
+    s.fw_ahrs = FirmwareAhrs(n, s.rng, **(ahrs_kw or {}))
+    s.fw_ahrs.reset(np.ones(n, bool), s.roll, s.pitch, s.yaw)
+    s.roll_m[:], s.pitch_m[:], s.yaw_m[:] = s.roll, s.pitch, s.yaw
     for k, v in (over or {}).items():  # sim numbers to try instead (fitting): e.g. ex, delay (extra loops), A_r, rot_tau
         if isinstance(getattr(s, k, None), np.ndarray):
             getattr(s, k)[:] = v
@@ -74,9 +72,9 @@ def simulate(part, t0, t1, real, n=8, fw_alt=True, fw_ahrs=True, over=None, alt_
     s.stick_left[:] = s.xy_left[:] = 1e9
     s.v_oc[:] = seg.vbat.iloc[0] + 0.08
     s.vz[:] = s.vz_est[:] = seg.vz.iloc[0]  # the real drone may still be climbing to its hop height
-    if fw_alt:  # the PID flies on the firmware's height estimate, and the black box logs that estimate
-        s.fw_alt = FirmwareAlt(n, s.rng, **(alt_kw or {}))
-        s.fw_alt.reset(np.ones(n, bool), seg.alt.iloc[0], seg.vz.iloc[0])
+    # the PID flies on the firmware's height estimate, and the black box logs that estimate
+    s.fw_alt = FirmwareAlt(n, s.rng, **(alt_kw or {}))
+    s.fw_alt.reset(np.ones(n, bool), seg.alt.iloc[0], seg.vz.iloc[0])
     c = P.FirmwarePID3D(n)
     c.reset(np.ones(n, bool), s)
     c.height.alt_ref[:] = seg.alt_ref.iloc[0]
@@ -86,11 +84,12 @@ def simulate(part, t0, t1, real, n=8, fw_alt=True, fw_ahrs=True, over=None, alt_
         t = start + i / S.LOOP_HZ
         swing = part.endswith("_swing")
         w = wave(np.array([t]), t0, amp, phase, cycles, swing)[0]
-        eq = STICK_EQ_SWING if swing else STICK_EQ
         s.stick[:] = 0.0
         s.vz_cmd = np.zeros(n)
-        s.stick_x[:] = eq * np.sign(w) if part.startswith("roll") else 0.0
-        s.stick_y[:] = -eq * np.sign(w) if part.startswith("pitch") else 0.0  # STICK_PITCH_SIGN -1: Test_pitch + = stick back
+        # flight_control.cpp: angle command 0.4 * (Stick + Test_roll), the sticks centred, so position hold stays on and its
+        # correction (Stick) adds to the test's tilt. Until 2026-12-23 the replay pushed the stick instead: hold off
+        s.hold.test[:, 0] = 0.5 * np.pi * 0.4 * w if part.startswith("roll") else 0.0
+        s.hold.test[:, 1] = 0.5 * np.pi * 0.4 * w if part.startswith("pitch") else 0.0
         s.stick_r[:] = w if part == "turn" else 0.0
         s.v_oc[:] = np.interp(t, seg.t, seg.vbat) + 0.08
         td = c.height(s)

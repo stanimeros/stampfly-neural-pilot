@@ -14,7 +14,7 @@ Training, in the simulator (sim/drone.py, calibrated on the black box), whole fl
   3. PPO in small steps, with a curriculum that ramps in the problems seen in the logs: weak motor, battery sag,
      level calibration error, stronger air, hits
 
-    .venv/bin/python -m nn.rl_pilot train --policy nn/out/NAME.zip [--steps 4e7] [--minutes 10]   # ends with the best network seen, not the last
+    .venv/bin/python -m nn.rl_pilot train --policy nn/out/NAME.zip [--steps 2e7]   # ends with the best network seen, not the last
     .venv/bin/python -m nn.rl_pilot accept --policy nn/out/NAME.zip    # pass / fail against the PID on flights it never saw
     .venv/bin/python -m nn.rl_pilot export --policy nn/out/NAME.zip    # -> firmware/src/nn_pilot_weights.h
 """
@@ -141,7 +141,7 @@ def truth(s, c):
     ph = s.phase
     return np.clip(np.concatenate([np.stack([
         s.z, s.vz / 0.5, (c.z_hold - s.z) / 0.3, s.roll / 0.2, s.pitch / 0.2, s.p / 3, s.q / 3, s.r / 3, s.u, s.v,
-        s.air, (s.u_h - 1) * 10, (s.ex - 1.0) * 4, (s.fw_alt.late - S.TOF_LATE) / 15 if s.fw_alt is not None else s.lag / 50, s.lag_v / 50, s.delay / 5, s.bias_p / 3, s.bias_q / 3,
+        s.air, (s.u_h - 1) * 10, (s.ex - 1.0) * 4, (s.tof_late - S.TOF_LATE) / 15, s.k_flap / S.K_FLAP - 1, s.delay / 5, s.bias_p / 3, s.bias_q / 3,
         s.rot_tau * 20, s.t / EPISODE_S, (s.hit_left > 0) * 1.0, s.on_ground * 1.0,
         s.surf_err / 0.3, *s.hold.true_err.T / 0.3, *s.air_xy.T / 0.2, s.flow_k * 5 - 5, s.hold.set * 1.0,
         # how far its take-off height still is (0.5-0.8 m per flight): without it the critic could not see the overshoot
@@ -165,10 +165,10 @@ STAGES = ("take-off", "hold", "move", "landing")
 # place  m      distance from the spot to hold               wobble  rad/s  roll + pitch rotation
 # slip   m/s    sideways speed nobody asked for              motors  duty   change of each motor from loop to loop
 PID_ERR = np.array([  # the PID's average error per stage (pid_errors()), nose: at least 1.1 deg, less is not worth chasing
-    [0.2674, 1, 1, 0.2113, 1, 0.2, 0.3329, 0.0182],   # (2026-12-23: the sim aligned with the v11 test flights, firmware
-    [0.1368, 0.0590, 0.0894, 0.1546, 1, 0.2, 0.2939, 0.0185],   # estimators built in; nose was 2 deg: p14-p16 pointed 0.6-1.3
-    [0.1696, 0.0577, 1, 0.1520, 0.0218, 0.2, 0.3620, 0.0203],   # deg off, PID 0.35. Before: 2026-12-17, furniture that can be hit)
-    [0.2333, 1, 1, 0.1286, 1, 0.2, 0.3164, 0.0194]], float)
+    [0.2637, 1, 1, 0.2254, 1, 0.2, 0.3380, 0.0181],   # (2026-12-23 evening: test replay with position hold on, roll 280,
+    [0.1402, 0.0634, 0.0806, 0.1536, 1, 0.2, 0.2794, 0.0178],   # yaw air 20, ToF blind near the floor again; nose was 2 deg:
+    [0.1643, 0.0483, 1, 0.1620, 0.0228, 0.2, 0.3483, 0.0209],   # p14-p16 pointed 0.6-1.3 deg off, PID 0.35)
+    [0.2313, 1, 1, 0.1408, 1, 0.2, 0.3127, 0.0195]], float)
 WEIGHTS = np.array([  # climb height place slip tilt nose wobble motors
     [0.40, 0.00, 0.00, 0.25, 0.00, 0.10, 0.15, 0.10],   # take-off: rise at the wanted speed, straight up, calmly
     [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.05],   # hold: stay at the height and on the spot
@@ -299,14 +299,14 @@ class Pilot:
         self.z_hold = np.where(following, s.z_est, np.where(arrived, s.take_alt, self.z_hold))
         vz_cmd = np.where(low, np.maximum(s.vz_cmd, 0.15), s.vz_cmd)
         e = self.z_hold - s.z_est
-        # error memory: what the PID's integrals hold; empty on the floor, as the firmware keeps them
-        fly = ~s.on_ground
+        # error memory: what the PID's integrals hold, from the first step, as firmware/src/nn_core.hpp keeps them (the drone
+        # cannot tell it is on the floor; until 2026-12-23 training emptied them there from the sim's truth)
         r_ref = np.where(turning, S.YAW_TURN_RATE * s.stick_r, np.clip(S.YAW_HOLD_KP * eh, -S.YAW_HOLD_MAX, S.YAW_HOLD_MAX))
         vz_ref = np.where(following, vz_cmd, ALT_KP * e)
-        self.ir = fly * np.clip(self.ir + (ANGLE_KP * er - s.p_m) * dt, -I_RP_MAX, I_RP_MAX)
-        self.ip = fly * np.clip(self.ip + (ANGLE_KP * ep - s.q_m) * dt, -I_RP_MAX, I_RP_MAX)
-        self.iy = fly * np.clip(self.iy + (r_ref - s.r_m) * dt, -I_YAW_MAX, I_YAW_MAX)
-        self.integ = fly * np.clip(self.integ + (vz_ref - s.vz_est_n) * dt, -I_VZ_MAX, I_VZ_MAX)
+        self.ir = np.clip(self.ir + (ANGLE_KP * er - s.p_m) * dt, -I_RP_MAX, I_RP_MAX)
+        self.ip = np.clip(self.ip + (ANGLE_KP * ep - s.q_m) * dt, -I_RP_MAX, I_RP_MAX)
+        self.iy = np.clip(self.iy + (r_ref - s.r_m) * dt, -I_YAW_MAX, I_YAW_MAX)
+        self.integ = np.clip(self.integ + (vz_ref - s.vz_est_n) * dt, -I_VZ_MAX, I_VZ_MAX)
         rate = np.stack([s.p_m, s.q_m, s.r_m], 1)
         self.rate_d += ((rate - self.rate_prev) / dt - self.rate_d) * dt / (dt + 0.005)  # rotation acceleration (the PID's D)
         self.rate_prev = rate
@@ -587,9 +587,15 @@ def pid_examples(env, seconds=200.0):
         push += -push * 0.075 + size * np.sqrt(0.145) * rng.normal(0, 1, push.shape)  # ~40 ms long
         x = c.obs(s)
         s.pilot()
+        took_off = s.phase == TAKEOFF
         e2e_sticks(s)
         if s.on_ground.any():  # the firmware keeps the PID empty on the floor
             pid.reset(s.on_ground, s)
+        # take-off done: hold the take-off height, as the network is asked to (Pilot.obs) and the firmware's hop does. Left to
+        # brake as after the up button, the PID held where it stopped, ~9 cm higher, and its copy started 1.9x worse in hold
+        arrived = took_off & (s.phase == FLYING)
+        pid.height.alt_ref[arrived], pid.height.state[arrived] = s.take_alt[arrived], 0
+        pid.height.alt.reset(arrived)
         d = pid(s)
         y = Pilot.from_duty(d, s)  # the PID's answer right after this observation
         d = np.clip(d + mixer(height.hover_duty(s.vmeas) * LIM_T * push[:, 0], LIM_RP * push[:, 1], LIM_RP * push[:, 2],
@@ -766,10 +772,9 @@ class FromPid(BaseCallback):
         return True
 
 
-def train(steps, path, minutes=None, stage="normal", start=None):
-    """Warm start + curriculum. `path` ends up as the best network seen by KeepBest, not the last one. With `minutes` it stops
-    then, whatever the steps (the curriculum still follows the steps). With `start` it continues from that network instead of a
-    copy of the PID, held near it at first."""
+def train(steps, path, stage="normal", start=None):
+    """Warm start + curriculum. `path` ends up as the best network seen by KeepBest, not the last one. With `start` it
+    continues from that network instead of a copy of the PID, held near it at first. Runs are set by steps, not time."""
     OUT.mkdir(exist_ok=True)
     t0, f = time.time(), farm.Farm(DRONES)
     env = FarmEnv(f)
@@ -795,20 +800,10 @@ def train(steps, path, minutes=None, stage="normal", start=None):
     kb._on_step()  # the copy is the first "best"
     print(f"preparation took {time.time() - t0:.0f} s", flush=True)
     t1 = time.time()
-    stop = [StopAt(t1 + 60 * minutes)] if minutes else []
-    model.learn(int(steps), callback=[FromPid(steps), Curriculum(steps, stage), DelayRamp(1 if start else steps), kb] + stop)
+    model.learn(int(steps), callback=[FromPid(steps), Curriculum(steps, stage), DelayRamp(1 if start else steps), kb])
     print(f"best saved as {path}; {model.num_timesteps / 1e6:.1f}M steps in {time.time() - t1:.0f} s, "
           f"{model.num_timesteps / (time.time() - t1) / 1e3:.0f}k steps/s with the checks", flush=True)
     f.close()
-
-
-class StopAt(BaseCallback):
-    def __init__(self, when):
-        super().__init__()
-        self.when = when
-
-    def _on_step(self):
-        return time.time() < self.when
 
 
 def mlp_weights(path):
@@ -1034,12 +1029,11 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["train", "accept", "export"])
     ap.add_argument("--policy", type=pathlib.Path, required=True)
     ap.add_argument("--steps", type=float, default=4e7)
-    ap.add_argument("--minutes", type=float, help="train: stop after this long")
     ap.add_argument("--stage", choices=list(STAGE_D), default="normal")
     ap.add_argument("--start", type=pathlib.Path, help="train: continue from this network instead of a copy of the PID")
     a = ap.parse_args()
     if a.cmd == "train":
-        train(a.steps, a.policy, a.minutes, a.stage, a.start)
+        train(a.steps, a.policy, a.stage, a.start)
     elif a.cmd == "accept":
         raise SystemExit(0 if accept(a.policy, stage=a.stage) else 1)
     else:

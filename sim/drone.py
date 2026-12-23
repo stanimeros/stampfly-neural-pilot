@@ -12,30 +12,34 @@ Physics, per control loop (~330 Hz, the drone's real rate), split into substeps:
              A in rad/s^2 per unit of mixer duty difference: fitted on the black box fast tilt bursts
              (v4 flights 5 and 6: roll 415/576, pitch 350/352, yaw 129, motor lag ~30 ms).
   attitude   Euler ZYX kinematics from the body rates.
-Sensors: gyro (noise, 3 ms filter like the firmware), attitude estimate (true + small noise), height/climb speed
-(as height.py), battery under load.
+Sensors: gyro (noise, 3 ms filter like the firmware), vertical accelerometer, and what the pilots fly on: the firmware's
+own attitude estimate (firmware_ahrs.py) and height / climb speed estimate (firmware_alt.py, from the late bottom ToF),
+both ported line by line; the floor sensor; battery under load.
 """
 import numpy as np
 
 from sim import height
-from sim.firmware_alt import TOF_LATE
+from sim.firmware_ahrs import FirmwareAhrs
+from sim.firmware_alt import TOF_LATE, FirmwareAlt
 from sim.height import G, hover_duty
 
 LOOP_HZ = 1 / height.DT
 SUB = 3                         # physics substeps per loop
 # rad/s^2 per unit mixer duty difference. Bursts v4/5, v4/6 gave roll 415/576, pitch 350/352 (was 500 / 350); the v11
-# test flights' steps, replayed with the firmware's own estimators (check_test_flight.py), fit 0.8 x: 400 / 280. Pitch 350
-# fits the thrust steps better, but only because pitch then wobbles in hover (sd 1.7 deg, real 0.4-0.7): not real
-A_ROLL, A_PITCH = 400.0, 280.0
+# test flights' steps, replayed with the firmware's own estimators and position hold on as on the drone (check_test_flight.py,
+# v11 flights 2-4 and 7, steps and swings), fit roll 220-280 (flat), pitch 280: 280 both, the frame is symmetric. Until
+# 2026-12-23 the replay turned position hold off, which fit roll 400
+A_ROLL, A_PITCH = 280.0, 280.0
 A_YAW = 129.0                   # burst v4/6 (turn 70 deg/s, R2 0.74)
 # restoring tilt push per m/s of sideways speed (rad/s^2 per m/s), body drag (1/s). K_FLAP was 140 (fitted on v4/6 with
-# the true tilt as the PID's input); with the firmware's attitude filter in the loop the v11 test steps fit 35-50
+# the true tilt as the PID's input); with the firmware's attitude filter in the loop the v11 test steps and swings fit 50
 K_FLAP, H_DRAG = 50.0, 0.5
 GYRO_NOISE = np.radians(0.7)  # rad/s, small: the real gyro is smooth (sample-to-sample corr 0.97 at 168 Hz in the bursts);
                                # the real 8-11 deg/s jitter is real wobble -> ROT_NOISE
 # rad/s^2 turbulence on p, q, r. Was 120 / 120 / 30, fitted on v4/6-7 (real p/q/r jitter 12/20/12 deg/s); fw 0.11.11 flies
-# much steadier (v11 thrust steps: roll / pitch sd 0.3-0.5 deg), which 0.4 x that fits
-ROT_NOISE = np.array([48.0, 48.0, 12.0])
+# much steadier (v11 thrust steps: roll / pitch sd 0.3-0.5 deg), which 0.4 x that fits. Yaw 20: the v11 hover rests have r sd
+# 3.6-5.7 deg/s (sim with 12: 2.7, with 20: ~4.5)
+ROT_NOISE = np.array([48.0, 48.0, 20.0])
 STICK_TILT_SCALE, STICK_EXPO = 0.32, 0.5
 STICK_PITCH_SIGN = -1.0  # rc.hpp
 YAW_TURN_RATE, YAW_HOLD_KP, YAW_HOLD_MAX = np.radians(90), 2.0, np.radians(60)
@@ -63,14 +67,9 @@ HARD_LANDING, TIP_TILT = 2.0, np.radians(30)  # the real landing cuts the motors
 # takeoffs: the sim with the logged thrust leaves the floor 0.14-0.23 s before the ToF shows it). Each drone gets a
 # blind height (BLIND) below which its height reading stays at the resting value.
 BLIND = (0.03, 0.07)
-# Late height: on the real drone the height reading follows the accelerometer by ~0.3-0.4 s (v5 flights 14-15, where h5
-# swung 0.6 -> 1.17 m at full/zero thrust; this sim does the same with 0.2 s). lag_range = (lo, hi) seconds, drawn per
-# drone, set by whoever runs the sim (default none). The climb speed comes later than the height, by VZ_LATE more: v10
-# flights 4-5 (p13 after the up/down button) had it ~0.06 s later than this sim's height speed, i.e. 0.15-0.25 s late in
-# all (the firmware's Kalman filter builds it from the late ToF). With 0.04 s, as until p13, the sim's p13 went 11 cm past
-# the release and settled; with 0.15-0.20 s it goes 15-17 cm past and swings 16-28 cm, as the real one (21, 25-33).
-MAX_LAG_S = 0.5
-VZ_LATE = (0.08, 0.15)  # s, on top of the height's lag, whenever lag_range is set
+# Late height: lag_range = (lo, hi) s of extra bottom ToF delay per drone, on top of the fitted TOF_LATE (firmware_alt.py),
+# set by whoever runs the sim (default none). Until 2026-12-23 a separate delay-and-noise model stood in for the firmware's
+# estimate; firmware_alt.py replaced it.
 # Steps and furniture (self.surfaces = True): the bottom ToF measures to whatever is below, so over a step the height
 # reading jumps although the drone has not moved, until the firmware notices and takes it out (up to SURF_LEFT of it wrong).
 # As firmware 0.11.2: a sharp edge over SURF_SMALL at the next reading (SURF_FAST), a sloping one (couch cushion: the rest
@@ -103,6 +102,7 @@ class PosHold:
 
     def __init__(self, n):
         self.on = True
+        self.test = np.zeros((n, 2))  # roll, pitch (rad) the test flight adds on top (flight_control.cpp Test_roll/pitch)
         self.err, self.vel, self.int, self.true_err, self.acc = (np.zeros((n, 2)) for _ in range(5))
         self.set, self.view, self.blind_t = np.zeros(n, bool), np.zeros(n, bool), np.full(n, 9.0)
 
@@ -141,25 +141,21 @@ class PosHold:
         """Tilt targets (roll, pitch), rad."""
         pushed = (s.stick_x != 0) | (s.stick_y != 0)
         t = np.clip(self.acc / G, -self.TILT, self.TILT)
-        return (np.where(pushed, stick_tilt_ref(s.stick_x), t[:, 1]),
-                np.where(pushed, stick_tilt_ref(STICK_PITCH_SIGN * s.stick_y), -t[:, 0]))
+        return (np.where(pushed, stick_tilt_ref(s.stick_x), t[:, 1]) + self.test[:, 0],
+                np.where(pushed, stick_tilt_ref(STICK_PITCH_SIGN * s.stick_y), -t[:, 0]) + self.test[:, 1])
 
 
 class Sim3D(height.Sim):
     """Adds roll/pitch/yaw and four motors to height.Sim (whose height, battery, air, hits and sensors it reuses)."""
 
-    def __init__(self, n, seed=0, randomize=True, hits=None, firmware=True):
-        """firmware: the PID / pilot sees the firmware's own height and attitude estimates (firmware_alt.py,
-        firmware_ahrs.py; fitted on the v11 test flights) instead of the older delay-and-noise sensor models."""
+    def __init__(self, n, seed=0, randomize=True, hits=None):
+        """The PID / pilot sees the firmware's own height and attitude estimates (fw_alt, fw_ahrs; fitted on the v11 test
+        flights). Both start from the drones' state at their first step (hfresh)."""
         self.fw_alt = self.fw_ahrs = None
         super().__init__(n, seed, randomize, hits)
-        if firmware:
-            from sim.firmware_ahrs import FirmwareAhrs
-            from sim.firmware_alt import FirmwareAlt
-            self.fw_alt, self.fw_ahrs = FirmwareAlt(n, self.rng), FirmwareAhrs(n, self.rng)
-            self.fw_alt.late[:] = np.minimum(TOF_LATE + self.lag, 99).astype(int)  # the first reset ran before it existed
-            self.lag[:] = self.lag_v[:] = 0
-            self.hfresh[:] = True  # both start from the drones' state at the first step
+        self.fw_alt, self.fw_ahrs = FirmwareAlt(n, self.rng), FirmwareAhrs(n, self.rng)
+        self.fw_alt.late[:] = self.tof_late  # the first reset ran before it existed
+        self.hfresh[:] = True
 
     def reset(self, m):
         if not hasattr(self, "roll"):
@@ -175,15 +171,13 @@ class Sim3D(height.Sim):
             self.on_ground = np.zeros(n, bool)
             self.blind = np.zeros(n)
             self.dbuf = np.zeros((n, MAX_DELAY_LOOPS + 1, 4))
-            self.lag, self.lag_v = np.zeros(n, int), np.zeros(n, int)
-            self.hbuf = np.zeros((int(MAX_LAG_S * LOOP_HZ) + 2, n, 2))  # ring of (height, climb speed) estimates
-            self.hpos, self.hfresh = 0, np.ones(n, bool)
+            self.tof_late, self.hfresh = np.full(n, TOF_LATE), np.ones(n, bool)
             self.acc, self.acc_bias = np.ones(n), np.zeros(n)
             self.acc_m = np.ones(n)  # the accelerometer as the loop last read it
             self.tick, self.duty_held = np.zeros(n, int), np.zeros((n, 4))
             # surface height below, time to the next edge, error of the height reading: wanted, now, slow copy
             self.surf, self.surf_t, self.surf_fix = np.zeros(n), np.zeros(n), np.zeros(n)
-            self.surf_goal, self.surf_rest, self.surf_err, self.surf_slow = (np.zeros(n) for _ in range(4))
+            self.surf_goal, self.surf_rest, self.surf_err = (np.zeros(n) for _ in range(3))
             self.surf_edge, self.surf_small, self.surf_sharp = np.zeros(n, bool), np.zeros(n, bool), np.zeros(n, bool)
             self.surf_seen = np.zeros(n)
             self.surf_hit, self.beside_t = np.zeros(n), np.zeros(n)  # height of what it can hit, time left beside it
@@ -202,9 +196,8 @@ class Sim3D(height.Sim):
         self.A_p[m] = A_PITCH * self._u(0.7, 1.3, m, 1)
         self.A_y[m] = A_YAW * self._u(0.7, 1.4, m, 1)
         self.D_rp[m] = self._u(0.0, 8.0, m, 3.0)
-        # 0.6-3 x: the v11 swings (fw 0.11.12, flight 7) fit ~2x on roll while steps and manual flights fit 1x; no single
-        # value matches all, so the pilot trains on the whole range
-        self.k_flap[m] = K_FLAP * self._u(0.6, 3.0, m, 1)
+        # 0.5-2 x: the v11 steps and swings fit 1x, the fits' error stays within 10% of the best from 0.5x to 2x
+        self.k_flap[m] = K_FLAP * self._u(0.5, 2.0, m, 1)
         self.D_y[m] = self._u(0.5, 6.0, m, 2.0)
         # off-centre weight / bent arms: small constant tilt push; motor-to-motor strength (FR+RL vs FL+RR seen)
         self.bias_p[m] = self._u(-3, 3, m, 0)
@@ -219,14 +212,12 @@ class Sim3D(height.Sim):
         lo, hi = getattr(self, "delay_range", (0, 0))
         self.delay[m] = DELAY_LOOPS + self.rng.integers(lo, hi + 1, k)
         lo, hi = getattr(self, "lag_range", (0.0, 0.0))
-        lag = self.rng.uniform(lo, hi, k) * LOOP_HZ if hi > 0 else np.zeros(k)
-        self.lag[m] = np.round(lag)
-        self.lag_v[m] = np.round(lag + (self.rng.uniform(*VZ_LATE, k) * LOOP_HZ if hi > 0 else 0))
-        if getattr(self, "fw_alt", None) is not None:  # the firmware's estimate: lag_range is ToF delay on top of the fitted
-            self.fw_alt.late[m] = np.minimum(TOF_LATE + self.lag[m], 99).astype(int)
-            self.lag[m] = self.lag_v[m] = 0  # (the older lag model's output is replaced anyway)
+        extra = np.round(self.rng.uniform(lo, hi, k) * LOOP_HZ) if hi > 0 else np.zeros(k)
+        self.tof_late[m] = np.minimum(TOF_LATE + extra, 99).astype(int)  # loops; firmware_alt's ring holds 100
+        if self.fw_alt is not None:
+            self.fw_alt.late[m] = self.tof_late[m]
         self.hfresh[m] = True
-        for a in (self.surf, self.surf_fix, self.surf_goal, self.surf_rest, self.surf_err, self.surf_slow, self.surf_hit, self.beside_t,
+        for a in (self.surf, self.surf_fix, self.surf_goal, self.surf_rest, self.surf_err, self.surf_hit, self.beside_t,
                   self.surf_seen):
             a[m] = 0
         self.surf_edge[m] = self.surf_sharp[m] = False
@@ -282,13 +273,9 @@ class Sim3D(height.Sim):
         before = {a: getattr(self, a).copy() for a in HELD} if paused.any() else {}
         if self.hfresh.any():  # new episode: the past is the start (after e2e_start moved it to the floor)
             g = self.hfresh
-            self.hbuf[:, g, 0], self.hbuf[:, g, 1] = self.z_est[g], self.vz_est[g]
-            if getattr(self, "fw_alt", None) is not None:
-                self.fw_alt.reset(g, self.z, self.vz)
-            if getattr(self, "fw_ahrs", None) is not None:
-                self.fw_ahrs.reset(g, self.roll, self.pitch, self.yaw)
+            self.fw_alt.reset(g, self.z, self.vz)
+            self.fw_ahrs.reset(g, self.roll, self.pitch, self.yaw)
             self.hfresh[:] = False
-        self.z_est = self.hbuf[self.hpos, :, 0].copy()  # the undelayed estimate, which the sensor model holds between readings
         v = self.vbat(duty4.mean(1))
         # one loop of delay, plus self.delay extra loops per drone
         self.dbuf = np.roll(self.dbuf, 1, axis=1)
@@ -349,32 +336,26 @@ class Sim3D(height.Sim):
         self.p_m += (self.p + self.rng.normal(0, GYRO_NOISE, self.n) * k - self.p_m) * min(a, 1)
         self.q_m += (self.q + self.rng.normal(0, GYRO_NOISE, self.n) * k - self.q_m) * min(a, 1)
         self.r_m += (self.r + self.rng.normal(0, GYRO_NOISE, self.n) * k - self.r_m) * min(a, 1)
-        # off_r/off_p: level calibration error (set by the training curriculum; 0 by default)
-        self.roll_m = self.roll + self.off_r + self.rng.normal(0, np.radians(0.2), self.n) * k
-        self.pitch_m = self.pitch + self.off_p + self.rng.normal(0, np.radians(0.2), self.n) * k
-        self.yaw_m = self.yaw
-        if getattr(self, "fw_ahrs", None) is not None:  # the firmware's own attitude estimate (firmware_ahrs.py)
-            # specific force the accelerometer feels (g): in the air drag and air pushes sideways, the motors along the
-            # body; on the floor gravity
-            gnd = getattr(self, "floor", False) & self.on_ground
-            f_fwd = np.where(gnd, np.sin(self.pitch), (-H_DRAG * self.u + self.air_xy[:, 0]) / G)
-            f_right = np.where(gnd, -np.sin(self.roll), (-H_DRAG * self.v + self.air_xy[:, 1]) / G)
-            f_up = np.where(gnd, np.cos(self.roll) * np.cos(self.pitch), thrust)
-            r_est, p_est, y_est = self.fw_ahrs.step(self.p_m, self.q_m, self.r_m, f_fwd, f_right, f_up, 1 / LOOP_HZ, ~paused)
-            self.roll_m, self.pitch_m, self.yaw_m = r_est + self.off_r, p_est + self.off_p, y_est
+        # the firmware's own attitude estimate (firmware_ahrs.py); off_r/off_p: level calibration error (set by the training
+        # curriculum; 0 by default)
+        # specific force the accelerometer feels (g): in the air drag and air pushes sideways, the motors along the
+        # body; on the floor gravity
+        gnd = getattr(self, "floor", False) & self.on_ground
+        f_fwd = np.where(gnd, np.sin(self.pitch), (-H_DRAG * self.u + self.air_xy[:, 0]) / G)
+        f_right = np.where(gnd, -np.sin(self.roll), (-H_DRAG * self.v + self.air_xy[:, 1]) / G)
+        f_up = np.where(gnd, np.cos(self.roll) * np.cos(self.pitch), thrust)
+        r_est, p_est, y_est = self.fw_ahrs.step(self.p_m, self.q_m, self.r_m, f_fwd, f_right, f_up, 1 / LOOP_HZ, ~paused)
+        self.roll_m, self.pitch_m, self.yaw_m = r_est + self.off_r, p_est + self.off_p, y_est
         self.vmeas = v + self.rng.normal(0, 0.01, self.n)
-        self.hpos = (self.hpos + 1) % len(self.hbuf)
-        self.hbuf[self.hpos, :, 0], self.hbuf[self.hpos, :, 1] = self.z_est, self.vz_est_n
-        i = np.arange(self.n)
-        self.z_est = self.hbuf[(self.hpos - self.lag) % len(self.hbuf), i, 0]
-        self.vz_est_n = self.hbuf[(self.hpos - self.lag_v) % len(self.hbuf), i, 1]
         if getattr(self, "surfaces", False):
             self._surfaces(1 / LOOP_HZ)
-        if getattr(self, "fw_alt", None) is not None:  # the firmware's own estimate (firmware_alt.py) instead of the lags
-            # over furniture: the reading the firmware's edge check passes on (sensor.cpp: Range + Surface_offset_mm,
-            # _surfaces' surf_seen). Not surf_err: that models the older estimate's error, not the sensor's.
-            seen = self.z + (self.surf_seen if getattr(self, "surfaces", False) else 0.0)
-            self.z_est, self.vz_est_n = self.fw_alt.step(seen, self.acc, 1 / LOOP_HZ, ~paused)
+        # the firmware's height estimate (firmware_alt.py) from what the bottom ToF reports: over furniture what the
+        # firmware's edge check passes on (sensor.cpp: Range + Surface_offset_mm, _surfaces' surf_seen); near the floor the
+        # resting value below the drone's blind height (BLIND)
+        floor = getattr(self, "floor", False)
+        seen = np.where(floor & (self.z < self.blind), Z_REST, self.z) if floor else self.z
+        seen = seen + (self.surf_seen if getattr(self, "surfaces", False) else 0.0)
+        self.z_est, self.vz_est_n = self.fw_alt.step(seen, self.acc, 1 / LOOP_HZ, ~paused)
         self.acc_m = self.acc.copy()
         for a, x in before.items():
             getattr(self, a)[paused] = x[paused]
@@ -433,13 +414,10 @@ class Sim3D(height.Sim):
         self.surf_hit = np.where(free & (self.stick >= 0) & ((self.surf > 0) | (self.beside_t > 0)), self.surf_hit, 0.0)
         self.surf_goal = np.where(self.surf_fix <= 0, self.surf_rest, self.surf_goal)
         self.surf_err += (self.surf_goal - self.surf_err) * dt / 0.05
-        self.surf_slow += (self.surf_err - self.surf_slow) * dt / 0.1
         # the reading the firmware's height filter gets (fw_alt): a sharp edge is caught on the reading it appears in, so
         # only what stays wrong; a sloping one slides toward the jump until the slow check catches it
         slide = self.surf_seen + np.clip(self.surf_goal - self.surf_seen, -SURF_SLIDE * dt, SURF_SLIDE * dt)
         self.surf_seen = np.where(self.surf_sharp | (self.surf_fix <= 0), self.surf_rest, slide)
-        self.z_est = self.z_est + self.surf_err
-        self.vz_est_n = self.vz_est_n + np.clip((self.surf_err - self.surf_slow) / 0.1, -1.5, 1.5)
 
     def _z_step(self, h, v):
         """the height physics for one substep of length h, with the thrust already in self.ue."""
@@ -473,14 +451,6 @@ class Sim3D(height.Sim):
             self.z = np.maximum(self.z, Z_REST)
             self.vz = np.where(touch, np.maximum(self.vz, 0), self.vz)
             self.on_ground = touch & (a <= 0)  # pushed into the floor: resting; thrust above weight lifts off
-        kk = self.noise_k
-        self.zn += (self.rng.normal(0, 0.01, self.n) * kk - self.zn) * h / 0.05
-        self.steps = getattr(self, "steps", 0) + 1
-        fresh = self.steps % np.maximum((self.tof_per * LOOP_HZ * SUB / 400).astype(int), 1) == 0
-        z_read = np.where(floor & (self.z < self.blind), Z_REST + self.zn * 0.5, self.z + self.zn) if floor else self.z + self.zn
-        self.z_est = np.where(fresh, z_read, self.z_est)
-        self.vz_est += (self.vz - self.vz_est) * h / self.vz_tau
-        self.vz_est_n = self.vz_est + self.rng.normal(0, 0.03, self.n) * kk
         self.v_oc -= 0.0006 * h
         if floor:
             return landed_hard | (self.z > 2.5) | ((self.surf_hit > 0) & (self.z < self.surf_hit + Z_REST))

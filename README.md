@@ -24,16 +24,13 @@ The PID stays on board: it is what the network is measured against, and it takes
 4. **Do a task by itself.** For example map a room: fly a route, turn to measure the walls with the front sensor, avoid
    obstacles, come back and land.
 
-### Status (2026-12-17)
-- **Position hold works** (PID, firmware 0.10.0): first flight stayed within 0.11 x 0.17 m for 18 s. Height is the weak spot.
-- **Firmware 0.10.1**: take-off only needs the drone still, not flat (up to 5 deg tilted); "level" is remembered and corrected in
-  flight. Not flown yet.
-- **Network p13**: in the simulator about 25% better than the PID over take-off, hold, move and landing, on 768 unseen flights,
-  with no crashes. It does **not** pass the acceptance test yet: it rolls on 28 cm after the stick is let go (PID 18) and goes
-  4.6 cm past the take-off height (PID 1.0).
-- **Firmware 0.11.0** carries p13 for a first try (app switch Network; PID at power-on): `firmware/src/nn_core.hpp` runs it every
-  loop before the motors, checked against training by `nn/nn_core_check.py`. Not flown yet.
-- **Next**: the two failed points (late braking, take-off overshoot).
+### Status (2026-12-23)
+- **Firmware 0.11.12** (PID): the app's Test button flies a test flight by itself (hop, thrust / tilt / turn steps, roll and
+  pitch swings, landing), recorded at 100 Hz. Position hold works; network p13 (fw 0.11.0) flew but its height was jumpy.
+- **Simulator aligned with the v11 test flights**: it runs the firmware's own height and attitude estimators (ported line by
+  line), and its numbers are fitted on the steps and swings replayed through the simulated PID: step responses correlate
+  0.90-0.99 with the real ones on full batteries, the swings reach the same tilt.
+- **Next**: PPO from a copy of the PID on the aligned simulator (`nn/`), then `accept`, then a tethered flight.
 
 ## What we changed over the original firmware
 Original: **https://github.com/m5stack/M5StampFly**. The PID and all its gains are the original ones.
@@ -76,9 +73,10 @@ then for example `.venv/bin/python -m sim.check_flights` or `.venv/bin/python -m
    button flies a test flight on its own (thrust, tilt and turn steps) for measuring the drone.
 2. **Simulator from the logs.** `sim/drone.py` models the drone (4 motors, roll/pitch/yaw, height, battery, air,
    hits). Its numbers come from the logs: hover thrust vs battery, air turbulence, rotation strength and motor lag, the
-   restoring push when moving sideways. `pid/firmware_pid.py` is the firmware's PID chain ported 1:1, the pilot it is checked
-   with: `sim/check_flights.py` flies the logged sticks, `sim/check_test_flight.py` the test flights, and both compare
-   with the real drone.
+   restoring push when moving sideways. The pilots fly on the firmware's own height and attitude estimates, ported line by
+   line. `pid/firmware_pid.py` is the firmware's PID chain ported 1:1, the pilot it is checked with:
+   `sim/check_flights.py` flies the logged sticks, `sim/check_test_flight.py` the test flights, and both compare with the
+   real drone.
 3. **PPO.** `nn/rl_pilot.py` trains a small network (64 -> 64, thrust and roll/pitch/yaw push, limited, through the
    firmware mixer) on thousands of randomised drones: it starts as a copy of the PID, then PPO improves it with a curriculum
    of problems seen in the logs (weak motor, battery sag, calibration error, air, hits).

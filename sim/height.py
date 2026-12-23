@@ -10,13 +10,13 @@ Physics:
 Measured from the black box: the drone hovers at the firmware's hover_duty(V) (duty x V = 2.40 at 3.9 V up to
 2.51 at 3.4 V, within 1% on every v3 flight), so u_hover(V) = hover_duty(V) * V, randomised +-6%.
 Not identifiable from the hover logs (closed-loop data): ex, tau, drag -- randomised over plausible ranges. ex since
-fitted on the v11 test flights' thrust steps (sim/check_test_flight.py): 1.0.
+fitted on the v11 test flights' thrust steps (sim/check_test_flight.py): 1.0. (drone.py runs its own motors: tau unused there.)
 
 Pilot model: the up/down button (stick_z in -1..1) for 0.3-3 s at a time, and a battery between 3.5 and 4.15 V that sags
 under load.
 
-A pilot sees what the firmware has: estimated height and climb speed (noisy, slightly late), battery voltage, and the
-pilot's stick.
+A pilot sees what the firmware has: z_est / vz_est_n, the firmware's own height and climb speed estimate (drone.py feeds
+them from sim/firmware_alt.py), battery voltage, and the pilot's stick.
 """
 import numpy as np
 
@@ -48,7 +48,7 @@ class Sim:
     def reset(self, m):
         if not hasattr(self, "z"):
             for k in ("z vz ue air air_sd air_tau stick stick_left v_oc u_h ex tau drag "
-                      "r_bat t z_est vz_est zn noise_k vz_tau tof_per hit_next hit_acc hit_left").split():
+                      "r_bat t z_est vz_est noise_k hit_next hit_acc hit_left").split():
                 setattr(self, k, np.zeros(self.n))
         k = m.sum()
         self.z[m] = self.rng.uniform(0.4, 1.0, k)
@@ -68,16 +68,10 @@ class Sim:
         self.stick_left[m] = self.rng.uniform(0.5, 2.0, k)
         self.z_est[m] = self.z[m]
         self.vz_est[m] = 0
-        self.zn[m] = 0
         self.hit_next[m] = self.rng.exponential(HIT_EVERY, k)
         self.hit_left[m] = 0
         # sensors: randomised in training so the network does not lean on a clean signal
-        if self.randomize:
-            self.noise_k[m] = self.rng.uniform(1, 3, k)
-            self.vz_tau[m] = self.rng.uniform(0.03, 0.1, k)
-            self.tof_per[m] = self.rng.choice([1, 13], k)  # 13 steps = ToF at ~30 Hz, held in between
-        else:
-            self.noise_k[m], self.vz_tau[m], self.tof_per[m] = 1, 0.03, 1
+        self.noise_k[m] = self.rng.uniform(1, 3, k) if self.randomize else 1  # gyro and accelerometer noise
 
     def vbat(self, duty):
         return self.v_oc - self.r_bat * np.maximum(duty - 0.6, 0) * 4
