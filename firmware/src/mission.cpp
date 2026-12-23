@@ -159,7 +159,9 @@ static void land(const char *reason) {
 // Test flight ("test" control, parked, PID flying): hop, then the steps below one after the other, then land.
 // Recorded by the black box at 100 Hz, for fitting the simulator (thrust per duty, motor lag, tilt and turn response).
 // Any pilot input (pad, turn, up/down) ends the tests at once: the pilot flies on and lands with Land.
-enum { T_REST, T_THRUST, T_ROLL, T_PITCH, T_YAW };
+// Swings (T_ROLL_SWING, T_PITCH_SWING): +amp, -amp, -amp, +amp, each phase_ms: tilted long enough to really move
+// sideways (~0.5 m), and back where it started. They show how the height holds while moving, over a flat floor.
+enum { T_REST, T_THRUST, T_ROLL, T_PITCH, T_YAW, T_ROLL_SWING, T_PITCH_SWING };
 struct TestPart {
     uint8_t kind;
     float amp;          // thrust: part of hover; roll/pitch: stick units (0.32 = full stick); yaw: turn button
@@ -170,7 +172,9 @@ struct TestPart {
 static const TestPart TEST_PLAN[] = {
     {T_REST, 0, 3000, 0, "rest"},      {T_THRUST, 0.10f, 300, 6, "thrust steps"}, {T_REST, 0, 1000, 0, "rest"},
     {T_ROLL, 0.16f, 300, 4, "roll steps"}, {T_REST, 0, 1000, 0, "rest"},          {T_PITCH, 0.16f, 300, 4, "pitch steps"},
-    {T_REST, 0, 1000, 0, "rest"},      {T_YAW, 0.5f, 500, 3, "turn steps"},       {T_REST, 0, 2000, 0, "rest"},
+    {T_REST, 0, 1000, 0, "rest"},      {T_YAW, 0.5f, 500, 3, "turn steps"},       {T_REST, 0, 1000, 0, "rest"},
+    {T_ROLL_SWING, 0.24f, 600, 2, "roll swings"},  {T_REST, 0, 1000, 0, "rest"},
+    {T_PITCH_SWING, 0.24f, 600, 2, "pitch swings"}, {T_REST, 0, 2000, 0, "rest"},
 };
 #define TEST_N        (sizeof(TEST_PLAN) / sizeof(TEST_PLAN[0]))
 #define TEST_START_MS (CLIMB_MS + 2000)  // after the hop's climb, settled
@@ -183,8 +187,8 @@ static uint32_t Test_t0          = 0;
 
 static void test_outputs(int kind, float v) {
     Test_step  = kind == T_THRUST ? v : 0.0f;
-    Test_roll  = kind == T_ROLL ? v : 0.0f;
-    Test_pitch = kind == T_PITCH ? v : 0.0f;
+    Test_roll  = kind == T_ROLL || kind == T_ROLL_SWING ? v : 0.0f;
+    Test_pitch = kind == T_PITCH || kind == T_PITCH_SWING ? v : 0.0f;
     Test_yaw   = kind == T_YAW ? v : 0.0f;
 }
 
@@ -224,7 +228,8 @@ static void test_update(void) {
         link_log('I', "test: %s", TEST_PLAN[Test_part].name);  // the analysis finds each part by this line
     }
     const TestPart &tp = TEST_PLAN[Test_part];
-    static const float shape[4] = {1.0f, 0.0f, -1.0f, 0.0f};
+    static const float step[4] = {1.0f, 0.0f, -1.0f, 0.0f}, swing[4] = {1.0f, -1.0f, -1.0f, 1.0f};
+    const float *shape = tp.kind == T_ROLL_SWING || tp.kind == T_PITCH_SWING ? swing : step;
     test_outputs(tp.kind, tp.cycles ? tp.amp * shape[(t / tp.phase_ms) % 4] : 0.0f);
 }
 

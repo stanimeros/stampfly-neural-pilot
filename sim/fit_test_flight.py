@@ -34,7 +34,7 @@ def parts(csv: pathlib.Path) -> dict:
     for k, (t0, name) in enumerate(marks):
         t1 = marks[k + 1][0] if k + 1 < len(marks) else (ends[0] if ends else t0 + 2)
         if name != "rest":
-            out[name.split()[0]] = (t0, t1)
+            out[name.split()[0] + ("_swing" if "swing" in name else "")] = (t0, t1)  # "roll swings" -> roll_swing
     return out
 
 
@@ -115,7 +115,7 @@ def main(paths):
                       f"lag {r[0]['tau_ms']:.0f} ms + delay {r[0]['delay_ms']:.0f} ms (halves {r[1]['tau_ms']:.0f}+{r[1]['delay_ms']:.0f} / "
                       f"{r[2]['tau_ms']:.0f}+{r[2]['delay_ms']:.0f}; sim now {NOW['tau']}), accel scale K {r[0]['K']:.3f}, "
                       f"hover duty x V {r[0]['hover_dxv']:.2f}, R2 {r[0]['r2']:.2f}")
-            elif "--rot" in sys.argv:  # biased low in closed loop, see the top; kept for a look
+            elif "--rot" in sys.argv and name in RATE:  # biased low in closed loop, see the top; kept for a look
                 r = [fit_rot(f, m, name) for m in ms]
                 print(f"  {name:5s} ({t1 - t0:.1f} s): A {r[0]['A']:.0f} (halves {r[1]['A']:.0f} / {r[2]['A']:.0f}; sim now {NOW[name]}), "
                       f"damping {r[0]['D']:.1f}/s, lag {r[0]['tau_ms']:.0f} ms + delay {r[0]['delay_ms']:.0f} ms "

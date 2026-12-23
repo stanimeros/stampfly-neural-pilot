@@ -21,17 +21,20 @@ from sim.firmware_alt import FirmwareAlt
 from sim.firmware_ahrs import FirmwareAhrs
 
 # Same as TEST_PLAN in firmware/src/mission.cpp: (amplitude, phase s, cycles)
-PLAN = {"thrust": (0.10, 0.3, 6), "roll": (0.16, 0.3, 4), "pitch": (0.16, 0.3, 4), "turn": (0.5, 0.5, 3)}
+PLAN = {"thrust": (0.10, 0.3, 6), "roll": (0.16, 0.3, 4), "pitch": (0.16, 0.3, 4), "turn": (0.5, 0.5, 3),
+        "roll_swing": (0.24, 0.6, 2), "pitch_swing": (0.24, 0.6, 2)}  # swings: fw 0.11.12+
 STICK_EQ = 0.6823  # app stick whose shaped value (rc.cpp: 0.32 * (0.5 x + 0.5 x^3)) is 0.16, the test's half stick
+STICK_EQ_SWING = 0.8611  # ... is 0.24, the swings' 3/4 stick
 WINDOW = 0.6       # s of response after each step
 AT_MS = (50, 100, 150, 200, 300, 450)
 
 
-def wave(t, t0, amp, phase, cycles):
-    """The test's +amp, 0, -amp, 0 square wave (0 outside the part)."""
+def wave(t, t0, amp, phase, cycles, swing=False):
+    """The test's +amp, 0, -amp, 0 square wave, or a swing's +amp, -amp, -amp, +amp (0 outside the part)."""
     k = np.floor((t - t0) / phase).astype(int)
     on = (k >= 0) & (k < 4 * cycles)
-    return np.where(on, amp * np.array([1.0, 0.0, -1.0, 0.0])[np.clip(k, 0, None) % 4], 0.0)
+    shape = np.array([1.0, -1.0, -1.0, 1.0] if swing else [1.0, 0.0, -1.0, 0.0])
+    return np.where(on, amp * shape[np.clip(k, 0, None) % 4], 0.0)
 
 
 def step_starts(t0, phase, cycles):
@@ -81,11 +84,13 @@ def simulate(part, t0, t1, real, n=8, fw_alt=True, fw_ahrs=True, over=None, alt_
     out = []
     for i in range(loops):
         t = start + i / S.LOOP_HZ
-        w = wave(np.array([t]), t0, amp, phase, cycles)[0]
+        swing = part.endswith("_swing")
+        w = wave(np.array([t]), t0, amp, phase, cycles, swing)[0]
+        eq = STICK_EQ_SWING if swing else STICK_EQ
         s.stick[:] = 0.0
         s.vz_cmd = np.zeros(n)
-        s.stick_x[:] = STICK_EQ * np.sign(w) if part == "roll" else 0.0
-        s.stick_y[:] = -STICK_EQ * np.sign(w) if part == "pitch" else 0.0  # STICK_PITCH_SIGN -1: Test_pitch + = stick back
+        s.stick_x[:] = eq * np.sign(w) if part.startswith("roll") else 0.0
+        s.stick_y[:] = -eq * np.sign(w) if part.startswith("pitch") else 0.0  # STICK_PITCH_SIGN -1: Test_pitch + = stick back
         s.stick_r[:] = w if part == "turn" else 0.0
         s.v_oc[:] = np.interp(t, seg.t, seg.vbat) + 0.08
         td = c.height(s)
@@ -107,6 +112,16 @@ def main(paths):
             amp, phase, cycles = PLAN[part]
             up, down = step_starts(t0, phase, cycles)
             st, roll, pitch, yaw, z = simulate(part, t0, t1, f)
+            if part.endswith("_swing"):  # height while moving: error from the height target, real vs sim
+                g = f[(f.t >= t0) & (f.t < t1)]
+                k = st >= t0
+                axis = part.split("_")[0]
+                ref = f[f.t >= t0 - 1.0].alt_ref.iloc[0]
+                print(f"  {part:11s} height error rms real {100 * np.sqrt(np.mean((g.alt - g.alt_ref) ** 2)):.1f} cm, sim "
+                      f"{100 * np.sqrt(np.mean((z[k] - ref) ** 2)):.1f} cm | height range real {100 * np.ptp(g.alt):.1f}, sim "
+                      f"{100 * np.ptp(z[k]):.1f} cm | {axis} max real {g[axis].abs().max():.1f}, sim "
+                      f"{np.abs(roll if axis == 'roll' else pitch)[k].max():.1f} deg")
+                continue
             if part == "thrust":
                 chans = [("height cm", 100 * f.alt.values, 100 * z)]
             elif part == "turn":
