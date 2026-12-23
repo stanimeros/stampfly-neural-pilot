@@ -22,7 +22,6 @@
 #include "flight_control.hpp"
 #include "rc.hpp"
 #include "sensor.hpp"
-#include "tof.hpp"
 #include "baro.hpp"
 #include "flow.hpp"
 #include "poshold.hpp"
@@ -386,13 +385,7 @@ static void cmd_prof(Print &out) {
         out.printf("%s\"%s\":%u", i ? "," : "", PROF_NAMES[i], (unsigned)Prof_us[i]);
         Prof_us[i] = 0;
     }
-    out.printf(",\"tof_bottom_n\":%u,\"tof_front_n\":%u,\"tof_i2c_fails\":%u,\"tof_rearms\":%u,\"tof_isr_n\":%u,\"tof_slow_n\":%u,\"tof_zero_n\":%u,\"i2c_stack_free\":%u}\n",
-               (unsigned)Tof_bottom_seq, (unsigned)Tof_front_seq, (unsigned)Vl53lx_i2c_fails, (unsigned)Tof_rearms,
-               (unsigned)Tof_isr_n, (unsigned)Tof_slow_n, (unsigned)Tof_zero_n,
-               Tof_task ? (unsigned)uxTaskGetStackHighWaterMark(Tof_task) : 0u);
-    out.print("status");
-    for (int i = 0; i < 18; i++) out.printf(" %u", (unsigned)Tof_status_n[i]);
-    out.print("\nend\n");
+    out.print("}\nend\n");
 }
 
 static void cmd_list(Print &out) {
@@ -457,11 +450,6 @@ bool blackbox_command(const char *line, Print &out) {
     else if (!strcmp(line, "mem")) cmd_mem(out);
     else if (!strcmp(line, "flow")) cmd_flow(out, false);
     else if (!strcmp(line, "prof")) cmd_prof(out);
-    else if (!strncmp(line, "tofmode ", 8)) {
-        Tof_mode = constrain(atoi(line + 8), 0, 5);
-        for (int i = 0; i < 18; i++) Tof_status_n[i] = 0;
-        out.printf("ToF mode %d\nend\n", (int)Tof_mode);
-    }
     else if (!strcmp(line, "flow reset")) cmd_flow(out, true);
     else return false;
     return true;

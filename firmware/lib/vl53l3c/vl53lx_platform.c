@@ -110,14 +110,10 @@ void VL53LX_GetI2cBus(void)
 //#   define VL53LX_PutI2cBus(...) (void)0
 //#endif
 
-// StampFly fw 0.11.10: the ToF reads moved to their own task, so the bus can be busy with the loop's barometer and
-// battery reads (Wire1, same port and lock): wait up to 20 ms for it, not 1 (a failed transaction left the sensor
-// stopped, no more readings). Failures are counted (`prof` over the WiFi CLI).
-volatile uint32_t Vl53lx_i2c_fails = 0;
 void VL53LX_PutI2cBus(void)
 {
     i2c_master_stop(i2chandle);
-    if (i2c_master_cmd_begin(i2c_master_port, i2chandle, pdMS_TO_TICKS(20)) != ESP_OK) Vl53lx_i2c_fails++;
+    i2c_master_cmd_begin(i2c_master_port,i2chandle, 1 / portTICK_RATE_MS);
     i2c_cmd_link_delete(i2chandle);
 }
 

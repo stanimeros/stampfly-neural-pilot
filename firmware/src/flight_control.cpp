@@ -247,16 +247,8 @@ float get_rate_ref(float x);
 // 割り込み関数
 // Intrupt function
 hw_timer_t* timer = NULL;
-static TaskHandle_t Loop_task = NULL;
-// Wakes the loop: it waits blocked (not spinning) since fw 0.11.10, so that the I2C task on the same core (ToF
-// readings, ~5 ms each, sensor.cpp) runs in the time between loop passes
 void IRAM_ATTR onTimer() {
     Loop_flag = 1;
-    if (Loop_task) {
-        BaseType_t woken = pdFALSE;
-        vTaskNotifyGiveFromISR(Loop_task, &woken);
-        if (woken) portYIELD_FROM_ISR();
-    }
 }
 
 // Initialize Multi copter
@@ -298,10 +290,6 @@ void init_copter(void) {
     // Pilot network: flies when chosen in the app, otherwise only recorded
     nn_pilot_init();
 
-    // The loop outranks the I2C task on core 1 (priority 1)
-    Loop_task = xTaskGetCurrentTaskHandle();
-    vTaskPrioritySet(NULL, 3);
-
     // 割り込み設定
     // Initialize intrupt
     timer = timerBegin(0, 80, true);
@@ -324,7 +312,7 @@ void loop_400Hz(void) {
     static uint8_t led = 1;
     float sense_time;
     // 割り込みにより400Hzで以降のコードが実行
-    while (Loop_flag == 0) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+    while (Loop_flag == 0);
     Loop_flag = 0;
 
     E_time           = micros();

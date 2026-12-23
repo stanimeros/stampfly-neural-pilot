@@ -35,23 +35,9 @@ VL53LX_DEV ToF_bottom = &tof_bottom;
 
 volatile uint8_t ToF_bottom_data_ready_flag;
 
-TaskHandle_t Tof_task           = nullptr;  // the I2C task (sensor.cpp), woken when a bottom reading is ready
-volatile uint32_t Tof_rearms = 0, Tof_isr_n = 0, Tof_slow_n = 0, Tof_zero_n = 0;  // diagnostics (prof)
-volatile uint32_t Tof_status_n[18] = {0};  // bottom: first object's RangeStatus 0-15, 16 none found, 17 driver error
-volatile uint32_t Tof_bottom_seq = 0, Tof_front_seq = 0;
-volatile int16_t Tof_bottom_mm = 0, Tof_front_mm = 0;
-volatile uint32_t Tof_bottom_us = 0;
-
 void IRAM_ATTR tof_int() {
     ToF_bottom_data_ready_flag = 1;
-    Tof_isr_n++;
-    if (Tof_task) {
-        BaseType_t woken = pdFALSE;
-        vTaskNotifyGiveFromISR(Tof_task, &woken);
-        if (woken) portYIELD_FROM_ISR();
-    }
 }
-
 
 int16_t tof_bottom_get_range() {
     return tof_range_get(ToF_bottom);
@@ -143,16 +129,10 @@ int16_t tof_range_get(VL53LX_DEV dev) {
     uint8_t count;
 
     VL53LX_MultiRangingData_t MultiRangingData;
-    memset(&MultiRangingData, 0, sizeof(MultiRangingData));
     VL53LX_MultiRangingData_t *pMultiRangingData = &MultiRangingData;
 
-    const VL53LX_Error err     = VL53LX_GetMultiRangingData(dev, pMultiRangingData);
+    VL53LX_GetMultiRangingData(dev, pMultiRangingData);
     uint8_t no_of_object_found = pMultiRangingData->NumberOfObjectsFound;
-    if (dev == ToF_bottom) {  // diagnostics (prof): why bottom readings come back 0
-        if (err) Tof_status_n[17]++;
-        else if (no_of_object_found == 0) Tof_status_n[16]++;
-        else Tof_status_n[min((int)MultiRangingData.RangeData[0].RangeStatus, 15)]++;
-    }
     range_min = 10000;
     range_max = 0;
     range_ave = 0;
