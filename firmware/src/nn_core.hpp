@@ -77,7 +77,7 @@ struct Core {
         bool arrived = false;
         if (s.landing)
             phase = LANDING;
-        else if (phase == TAKEOFF && s.z >= s.take_alt - 0.03f)
+        else if (phase == TAKEOFF && s.z >= s.take_alt - 0.05f)
             phase = FLYING, arrived = true;
         const bool flying = phase == FLYING;
 
@@ -86,7 +86,7 @@ struct Core {
         if (flying && stick > 0 && s.z >= 1.2f) stick = 0;
         const bool pressing = fabsf(stick) >= 0.2f;
         float vz_cmd        = pressing ? 0.4f * stick : 0.0f;
-        if (phase == TAKEOFF) vz_cmd = clip(1.5f * (s.take_alt - s.z), 0.10f, 0.4f);
+        if (phase == TAKEOFF) vz_cmd = clip(0.7f * (s.take_alt - s.z), 0.10f, 0.3f);  // rl_pilot TAKE_K, TAKE_V
         if (phase == LANDING) vz_cmd = -clip(0.8f * s.below, 0.12f, 0.3f);
 
         // heading: hold where it points when the turn button is released

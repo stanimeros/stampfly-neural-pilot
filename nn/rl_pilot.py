@@ -91,7 +91,11 @@ LAND_AT = (5.0, 10.0)
 SLOPE = np.radians(7)  # it may start this tilted (a third of the flights up to this, the rest up to 2 deg); the firmware allows 5
 LAND_STICK = -0.75    # only says "down is held"; the speed is LAND_V
 CUT_M = 0.05
-TAKE_V, LAND_V = (0.10, 0.4), (0.12, 0.3)  # m/s: slowest (at the end), fastest
+TAKE_V, LAND_V = (0.10, 0.3), (0.12, 0.3)  # m/s: slowest (at the end), fastest
+# take-off: wanted climb speed per m still to go; done this close below its height. Until 2026-12-23 1.5, 0.4 m/s, 0.03:
+# the PID flying it went 9.8 cm past (the late height), its copy started 1.7-2x worse than the firmware's take-off; with
+# 0.7, 0.3, 0.05 the PID goes 3.6 cm past, at 90% in 3.1 s (firmware: 0.9 cm, 6.5 s). firmware/src/nn_core.hpp the same
+TAKE_K, TAKE_NEAR = 0.7, 0.05
 TAKEOFF, FLYING, LANDING, LANDED = 0, 1, 2, 3
 
 
@@ -118,7 +122,7 @@ def e2e_start(s, m, rng):
 def e2e_sticks(s, cut=CUT_M):
     """After s.pilot(): advance the phases and override the sticks the way the firmware will."""
     ph = s.phase
-    up = (ph == TAKEOFF) & (s.z_est >= s.take_alt - 0.03)
+    up = (ph == TAKEOFF) & (s.z_est >= s.take_alt - TAKE_NEAR)
     ph[up] = FLYING  # it hovers first: the "up" of the take-off must not stay pressed
     s.stick[up] = s.vz_cmd[up] = 0
     s.stick_left[up] = s.rng.uniform(0.5, 3.0, up.sum())
@@ -129,7 +133,7 @@ def e2e_sticks(s, cut=CUT_M):
     for a in (s.stick_x, s.stick_y):
         a[take | (ph == LANDED)] = 0
     s.stick_r[take | down] = 0
-    s.vz_cmd = np.where(take, np.clip(1.5 * (s.take_alt - s.z_est), *TAKE_V), s.vz_cmd)
+    s.vz_cmd = np.where(take, np.clip(TAKE_K * (s.take_alt - s.z_est), *TAKE_V), s.vz_cmd)
     s.vz_cmd = np.where(down, -np.clip(0.8 * s.below, *LAND_V), s.vz_cmd)
 
 
@@ -165,10 +169,10 @@ STAGES = ("take-off", "hold", "move", "landing")
 # place  m      distance from the spot to hold               wobble  rad/s  roll + pitch rotation
 # slip   m/s    sideways speed nobody asked for              motors  duty   change of each motor from loop to loop
 PID_ERR = np.array([  # the PID's average error per stage (pid_errors()), nose: at least 1.1 deg, less is not worth chasing
-    [0.2637, 1, 1, 0.2254, 1, 0.2, 0.3380, 0.0181],   # (2026-12-23 evening: test replay with position hold on, roll 280,
-    [0.1402, 0.0634, 0.0806, 0.1536, 1, 0.2, 0.2794, 0.0178],   # yaw air 20, ToF blind near the floor again; nose was 2 deg:
-    [0.1643, 0.0483, 1, 0.1620, 0.0228, 0.2, 0.3483, 0.0209],   # p14-p16 pointed 0.6-1.3 deg off, PID 0.35)
-    [0.2313, 1, 1, 0.1408, 1, 0.2, 0.3127, 0.0195]], float)
+    [0.1871, 1, 1, 0.2336, 1, 0.2, 0.3425, 0.0182],   # (2026-12-23 night: take-off profile 0.7 / 0.3 m/s, test replay with
+    [0.1407, 0.0716, 0.0843, 0.1481, 1, 0.2, 0.2823, 0.0178],   # position hold on, roll 280, yaw air 20, ToF blind zone; nose
+    [0.1669, 0.0497, 1, 0.1789, 0.0181, 0.2, 0.3499, 0.0203],   # was 2 deg: p14-p16 pointed 0.6-1.3 deg off, PID 0.35)
+    [0.2321, 1, 1, 0.1365, 1, 0.2, 0.3118, 0.0195]], float)
 WEIGHTS = np.array([  # climb height place slip tilt nose wobble motors
     [0.40, 0.00, 0.00, 0.25, 0.00, 0.10, 0.15, 0.10],   # take-off: rise at the wanted speed, straight up, calmly
     [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.05],   # hold: stay at the height and on the spot
@@ -182,7 +186,7 @@ TOUCH_W, TOUCH_PID, LAND_STEPS = 0.25, 0.58, 2700  # TOUCH_PID 0.93 until 2026-1
 # small part of a flight. Per OVER_REF past, OVER_W x a take-off's steps (~2 s); straight from 0, capped at OVER_CAP so it
 # stays below a crash (5 cm: 396 points, the cap 792; until p16 0.4: 3.7 cm past, PID 1.3).
 OVER_W, OVER_REF, OVER_CAP, TAKE_STEPS = 0.6, 0.05, 0.10, 660
-TAKE_MAX_S = 5.0  # s from the motors starting: a take-off takes ~3 (0.8 m, slowing down near it, spin-up included)
+TAKE_MAX_S = 7.0  # s from the motors starting: a take-off takes 3-6 (0.8 m, slowing down near it, spin-up included)
 
 
 def stage_of(s, c):
@@ -571,6 +575,22 @@ class KeepBest(BaseCallback):
         return True
 
 
+def teacher_step(pid, s, took_off):
+    """The warm start's teacher: the firmware PID chain (FirmwarePID3D) flying the network's own take-off and landing
+    speeds. Empty on the floor at first, as the firmware keeps it; at the end of the take-off it holds the take-off height, as the
+    network is asked to (Pilot.obs) and the firmware's hop does. Left to brake as after the up button, the PID held where
+    it stopped, ~9 cm higher, and its copy started 1.9x worse in hold. took_off: drones in TAKEOFF before e2e_sticks."""
+    # empty on the floor only for the first 1000 loops, as the firmware (FirmwareFlight: count < 1000): kept empty for good,
+    # 7-10% of the drones on tired batteries never left the floor (hover thrust estimated low, nothing to build it up)
+    floor = s.on_ground & (s.t < 1000 / S.LOOP_HZ)
+    if floor.any():
+        pid.reset(floor, s)
+    arrived = took_off & (s.phase == FLYING)
+    pid.height.alt_ref[arrived], pid.height.state[arrived] = s.take_alt[arrived], 0
+    pid.height.alt.reset(arrived)
+    return pid(s)
+
+
 def pid_examples(env, seconds=200.0):
     """Behaviour cloning: the network's mean action learns to copy the simulated firmware PID. The PID flies while random
     pushes are added to its outputs (a different strength per drone), so the copy also sees how it corrects errors, and
@@ -589,14 +609,7 @@ def pid_examples(env, seconds=200.0):
         s.pilot()
         took_off = s.phase == TAKEOFF
         e2e_sticks(s)
-        if s.on_ground.any():  # the firmware keeps the PID empty on the floor
-            pid.reset(s.on_ground, s)
-        # take-off done: hold the take-off height, as the network is asked to (Pilot.obs) and the firmware's hop does. Left to
-        # brake as after the up button, the PID held where it stopped, ~9 cm higher, and its copy started 1.9x worse in hold
-        arrived = took_off & (s.phase == FLYING)
-        pid.height.alt_ref[arrived], pid.height.state[arrived] = s.take_alt[arrived], 0
-        pid.height.alt.reset(arrived)
-        d = pid(s)
+        d = teacher_step(pid, s, took_off)
         y = Pilot.from_duty(d, s)  # the PID's answer right after this observation
         d = np.clip(d + mixer(height.hover_duty(s.vmeas) * LIM_T * push[:, 0], LIM_RP * push[:, 1], LIM_RP * push[:, 2],
                               LIM_Y * push[:, 3]), 0, 0.95)
@@ -827,7 +840,8 @@ SCENARIOS = {
 
 
 def run(ctl, n=128, seed=7, randomize=True, d=0.0, hits=False, seconds=22.0, w=None, delay=(0, 0), lag=(0, 0), land_at=None):
-    """Whole flights (take-off, sticks, landing) by the firmware PID ("pid") or a network ("nn", weights w), measured."""
+    """Whole flights (take-off, sticks, landing) by the firmware PID ("pid"), a network ("nn", weights w), or the warm
+    start's teacher ("teacher": the PID flying the network's take-off and landing, teacher_step), measured."""
     s = S.Sim3D(n, seed, randomize=randomize, hits=hits)
     s.delay_range, s.lag_range = delay, lag
     s.surfaces = True
@@ -845,6 +859,9 @@ def run(ctl, n=128, seed=7, randomize=True, d=0.0, hits=False, seconds=22.0, w=N
         pid, cut = P.FirmwareFlight(n), 0.10  # the firmware's landing cuts the motors at 0.10 m
         pid.reset(m, s)
         pid.start(s.take_alt)
+    elif ctl == "teacher":
+        pid = P.FirmwarePID3D(n)
+        pid.reset(m, s)
     crashed = np.zeros(n, bool)
     tilt, head, hgt, refs, angs, wob, bob, calm, power, coast, steps = ([] for _ in range(11))
     prev_duty, prev_brake = None, np.zeros(n, bool)
@@ -857,10 +874,13 @@ def run(ctl, n=128, seed=7, randomize=True, d=0.0, hits=False, seconds=22.0, w=N
     peak, dip, top, first = np.zeros(n), np.zeros(n), np.zeros(n), np.ones(n, bool)
     for k in range(int(seconds * S.LOOP_HZ)):
         s.pilot()
+        took_off = s.phase == TAKEOFF
         e2e_sticks(s, cut)  # before anything reads the sticks (the pilot model holds below Z_MIN)
         x = c.obs(s)        # for the PID only the error bookkeeping the metrics use
         if ctl == "pid":
             duty = pid(s, s.phase == FLYING, s.phase >= LANDING)
+        elif ctl == "teacher":
+            duty = teacher_step(pid, s, took_off)
         else:
             a = np.clip(nn_forward(w, x), -1, 1)
             c.a_prev = a
