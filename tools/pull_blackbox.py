@@ -175,7 +175,9 @@ def decode(raw: bytes, stem: pathlib.Path) -> str:
     cut = "".join(text for bit, text in ((1, ", a gap: flash was too slow"), (2, ", end missing: storage full"),
                                          (4, ", power lost: no log lines")) if flags & bit)
     cut += f", {bad} damaged blocks skipped" if bad else ""
-    return f"flight {seq}: {n / rate:.0f} s at {rate} Hz, fw {fw.rstrip(b'\0').decode()}{cut}{fast}"
+    secs = (samples[-1][0] - samples[0][0]) / 1000 if len(samples) > 1 else 0.0  # real time: the loop is slower than nominal
+    real_hz = (len(samples) - 1) / secs if secs else 0.0
+    return f"flight {seq}: {secs:.0f} s at {real_hz:.0f} Hz ({rate} nominal), fw {fw.rstrip(b'\0').decode()}{cut}{fast}"
 
 
 def main() -> None:
