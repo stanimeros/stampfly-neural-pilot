@@ -102,6 +102,18 @@ extern volatile float Trim_roll, Trim_pitch;
 
 void sensor_init(void);
 float sensor_read(void);
+
+// Slowest time (us) of each part of the 400 Hz loop since the last `prof` (WiFi CLI): finds the 12 ms freeze that
+// came every 150 ms in the 0.11.9 test flights. Order as PROF_NAMES in sensor.cpp.
+enum { PROF_IMU, PROF_AHRS_FLOW, PROF_TOF_BOTTOM, PROF_TOF_FRONT, PROF_HEIGHT, PROF_POWER, PROF_BARO, PROF_SENSOR,
+       PROF_MISSION_BB, PROF_CONTROL, PROF_N };
+extern volatile uint16_t Prof_us[PROF_N];
+extern volatile uint8_t Tof_mode;
+extern const char *const PROF_NAMES[PROF_N];
+static inline void prof_mark(int i, uint32_t t0) {
+    const uint32_t d = micros() - t0;
+    if (d > Prof_us[i]) Prof_us[i] = d > 65535 ? 65535 : d;
+}
 void sensor_reset_offset(void);
 void sensor_calc_offset_avarage(void);
 void ahrs_reset(void);

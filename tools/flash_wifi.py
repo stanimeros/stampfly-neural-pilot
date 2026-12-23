@@ -26,7 +26,7 @@ def main() -> None:
     args = parser.parse_args()
     image = args.bin.read_bytes()
     try:
-        cli = Cli(args.host)
+        cli = Cli(args.host, timeout=30)  # the image takes ~11 s to send over WiFi
         print(f"drone {cli.run('version')[0]}: sending {len(image)} bytes ({args.bin.name})...")
         cli.send(f"ota {len(image)}")
         answer = cli.line()

@@ -247,8 +247,16 @@ float get_rate_ref(float x);
 // 割り込み関数
 // Intrupt function
 hw_timer_t* timer = NULL;
+static TaskHandle_t Loop_task = NULL;
+// Wakes the loop: it waits blocked (not spinning) since fw 0.11.10, so that the I2C task on the same core (ToF
+// readings, ~5 ms each, sensor.cpp) runs in the time between loop passes
 void IRAM_ATTR onTimer() {
     Loop_flag = 1;
+    if (Loop_task) {
+        BaseType_t woken = pdFALSE;
+        vTaskNotifyGiveFromISR(Loop_task, &woken);
+        if (woken) portYIELD_FROM_ISR();
+    }
 }
 
 // Initialize Multi copter
@@ -290,6 +298,10 @@ void init_copter(void) {
     // Pilot network: flies when chosen in the app, otherwise only recorded
     nn_pilot_init();
 
+    // The loop outranks the I2C task on core 1 (priority 1)
+    Loop_task = xTaskGetCurrentTaskHandle();
+    vTaskPrioritySet(NULL, 3);
+
     // 割り込み設定
     // Initialize intrupt
     timer = timerBegin(0, 80, true);
@@ -312,7 +324,7 @@ void loop_400Hz(void) {
     static uint8_t led = 1;
     float sense_time;
     // 割り込みにより400Hzで以降のコードが実行
-    while (Loop_flag == 0);
+    while (Loop_flag == 0) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
     Loop_flag = 0;
 
     E_time           = micros();
@@ -328,6 +340,8 @@ void loop_400Hz(void) {
     // Mission requests (BLE) and failsafes
     mission_update();
     blackbox_sample();
+    prof_mark(PROF_MISSION_BB, cs_time);
+    const uint32_t ctl_time = micros();
 
     // LED Drive
     led_drive();
@@ -432,6 +446,7 @@ void loop_400Hz(void) {
     //// Telemetry: sent over BLE by rc.cpp, the stock ESP-NOW telemetry is off
 
     uint32_t ce_time = micros();
+    prof_mark(PROF_CONTROL, ctl_time);  // modes, control, motors
     Dt_time          = ce_time - cs_time;
     // Slowest loop body since the black box last sampled (over 2500 us = a lost timer tick)
     const uint32_t body = ce_time - E_time;

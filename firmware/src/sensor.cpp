@@ -34,6 +34,7 @@
 Madgwick Drone_ahrs;
 Alt_kalman EstimatedAltitude;
 
+static void i2c_start_task(void);
 INA3221 ina3221(INA3221_ADDR40_GND);  // Set I2C address to 0x40 (A0 pin -> GND)
 Filter acc_filter;
 Filter az_filter;
@@ -57,6 +58,9 @@ volatile float Accel_x_raw, Accel_y_raw, Accel_z_raw;
 volatile float Accel_x, Accel_y, Accel_z;
 volatile float Roll_rate_raw, Pitch_rate_raw, Yaw_rate_raw;
 volatile float Mx, My, Mz, Mx0, My0, Mz0, Mx_ave, My_ave, Mz_ave;
+volatile uint16_t Prof_us[PROF_N] = {0};
+const char *const PROF_NAMES[PROF_N] = {"imu",    "ahrs_flow", "tof_bottom", "tof_front", "height",
+                                        "power",  "baro",      "sensor_all", "mission_bb", "control"};
 volatile int16_t RawRange      = 0;
 volatile int16_t Range         = 0;
 volatile int16_t RawRangeFront = 0;
@@ -195,6 +199,7 @@ void sensor_init() {
             USBSerial.printf("%d %d\n\r", cnt, tof_bottom_get_range());
         }
     }
+    i2c_start_task();  // from here on every I2C read (ToF, battery, barometer) is done by that task
     delay(10);
 
     // Acceleration filter
@@ -211,6 +216,94 @@ void sensor_init() {
     raw_az_d_filter.set_parameter(0.1, 0.0025);  // alt158
     az_filter.set_parameter(0.1, 0.0025);        // alt158
     alt_filter.set_parameter(0.005, 0.0025);
+}
+
+// ---------------------------------------------------------------------------
+// The I2C task (core 1, under the loop: it runs between loop passes): all I2C reads, so the loop never waits for them. A ToF reading takes ~5 ms, and
+// a loop read of the battery or barometer waited up to 3 ms for it. Every 5 ms at least:
+//   bottom ToF  when ready, at most every TOF_MIN_MS (the falling edge wakes the task, the level catches missed ones)
+//   front ToF   with every bottom reading while parked (stock), every 3rd in flight (~10 Hz, obstacle stop)
+//   battery     every 10 ms (and the three currents during the bench motor test)
+//   barometer   every 40 ms (25 Hz, as before)
+// Bench test of how the ToFs are read (WiFi CLI `tofmode N`), 2026-12-23: held at 0.6 m the loop read 100% valid,
+// the task ~60% (most "wrap target fail"). 0 task, sensor says ready (from 30 ms)  1 in the loop, as before 0.11.10
+// 2 task, on the interrupt  3 task, interrupt and 45 ms since the last  4 = 0 without the front ToF  5 = 1 without it
+volatile uint8_t Tof_mode = 0;
+#define TOF_IN_LOOP (Tof_mode == 1 || Tof_mode == 5)
+
+// One bottom reading, and the front one with it when due
+static void tof_read_both(void) {
+    static uint8_t front_cnt = 0;
+    ToF_bottom_data_ready_flag = 0;
+    uint32_t t                 = micros();
+    const int16_t b            = tof_bottom_get_range();
+    prof_mark(PROF_TOF_BOTTOM, t);
+    if (micros() - t > 3000) Tof_slow_n++;
+    if (b <= 0) Tof_zero_n++;
+    Tof_bottom_mm = b;
+    Tof_bottom_us = t;
+    Tof_bottom_seq++;
+    if (Tof_mode != 4 && Tof_mode != 5 && (Mode == PARKING_MODE || ++front_cnt >= 3)) {
+        front_cnt       = 0;
+        t               = micros();
+        const int16_t f = tof_front_get_range();
+        prof_mark(PROF_TOF_FRONT, t);
+        Tof_front_mm = f;
+        Tof_front_seq++;
+    }
+}
+
+#define TOF_MIN_MS 30  // a reading takes ~33 ms: no asking before this
+static void i2c_task(void *) {
+    uint32_t last_tof = millis(), last_v = 0, last_baro = 0;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+        const uint32_t now = millis();
+        // Ready: asked of the sensor itself (one register), from TOF_MIN_MS after the last read. Going by the
+        // interrupt line instead, about half the readings came back empty (bench A/B with `tofloop`, 2026-12-23).
+        uint8_t ready = 0;
+        if (Tof_mode == 0 || Tof_mode == 4) {
+            if (now - last_tof >= TOF_MIN_MS) VL53LX_GetMeasurementDataReady(ToF_bottom, &ready);
+        } else if (Tof_mode == 2) {
+            ready = ToF_bottom_data_ready_flag;
+        } else if (Tof_mode == 3) {
+            ready = ToF_bottom_data_ready_flag && now - last_tof >= 45;
+        }
+        if (TOF_IN_LOOP) {
+            last_tof = now;
+        } else if (ready) {
+            last_tof = now;
+            tof_read_both();
+        } else if (now - last_tof > 150) {
+            // Nothing for 150 ms: start both again. The loop's TOF_STALE_MS landing still
+            // covers a sensor that stays silent.
+            VL53LX_ClearInterruptAndStartMeasurement(ToF_bottom);
+            VL53LX_ClearInterruptAndStartMeasurement(ToF_front);
+            last_tof = now;
+            Tof_rearms++;
+        }
+        if (now - last_v >= 10) {
+            last_v           = now;
+            const uint32_t t = micros();
+            Voltage          = ina3221.getVoltage(INA3221_CH2);
+            if (Motor_test >= 0) {  // bench motor test only: three more reads
+                Current_a[0] = ina3221.getCurrent(INA3221_CH1);
+                Current_a[1] = ina3221.getCurrent(INA3221_CH2);
+                Current_a[2] = ina3221.getCurrent(INA3221_CH3);
+            }
+            prof_mark(PROF_POWER, t);
+        }
+        if (now - last_baro >= 40) {
+            last_baro        = now;
+            const uint32_t t = micros();
+            baro_read();
+            prof_mark(PROF_BARO, t);
+        }
+    }
+}
+
+static void i2c_start_task(void) {
+    xTaskCreatePinnedToCore(i2c_task, "TaskI2c", 1024 * 16, NULL, 1, &Tof_task, 1);  // core 1, under the loop
 }
 
 float sensor_read(void) {
@@ -251,6 +344,7 @@ float sensor_read(void) {
     // Z軸：上下（上が正）左回りが回転の正
 
     // Get IMU raw data
+    uint32_t pt = micros();
     imu_update();  // IMUの値を読む前に必ず実行
     acc_x  = imu_get_acc_x();
     acc_y  = imu_get_acc_y();
@@ -258,6 +352,8 @@ float sensor_read(void) {
     gyro_x = imu_get_gyro_x();
     gyro_y = imu_get_gyro_y();
     gyro_z = imu_get_gyro_z();
+    prof_mark(PROF_IMU, pt);
+    pt = micros();
 
 
     // Axis Transform
@@ -313,6 +409,8 @@ float sensor_read(void) {
 
 
         flow_update(Roll_rate, Pitch_rate, sens_interval);
+        prof_mark(PROF_AHRS_FLOW, pt);
+        pt = micros();
 
         // Get Altitude (30Hz)
         Az = az_filter.update(-Accel_z_d, sens_interval);
@@ -323,25 +421,26 @@ float sensor_read(void) {
             Imu_dt += sens_interval;
         }
 
+        static uint32_t bottom_seen = 0, front_seen = 0;
+        if (TOF_IN_LOOP && dcnt > interval && ToF_bottom_data_ready_flag) tof_read_both();  // the old way (A/B)
         if (dcnt > interval) {
-            if (ToF_bottom_data_ready_flag) {
-                dcnt                       = 0u;
-                old_alt_time               = alt_time;
-                alt_time                   = micros() * 1.0e-6;
-                h                          = alt_time - old_alt_time;
-                ToF_bottom_data_ready_flag = 0;
+            if (Tof_bottom_seq != bottom_seen) {
+                bottom_seen  = Tof_bottom_seq;
+                dcnt         = 0u;
+                old_alt_time = alt_time;
+                alt_time     = Tof_bottom_us * 1.0e-6;  // when its task read it
+                h            = alt_time - old_alt_time;
 
                 // 距離の値の更新
-                RawRange = tof_bottom_get_range();
+                RawRange = Tof_bottom_mm;
                 // In the air 0 (nothing in range) is no reading. It counted as one: the "height sensor silent" landing
                 // never came, the height froze and the drone went up to the ceiling (v10 flight 8)
                 const bool in_air = Mode == FLIGHT_MODE || Mode == AUTO_LANDING_MODE;
                 if (RawRange > 0 || !in_air) Tof_last_ms = millis();
-                // Front ToF: every cycle while parked (stock), about 10 Hz in flight (obstacle stop)
-                static uint8_t front_cnt = 0;
-                if (Mode == PARKING_MODE || ++front_cnt >= 3) {
-                    front_cnt     = 0;
-                    RawRangeFront = tof_front_get_range();
+                // Front ToF (its task reads it: every reading parked, every 3rd bottom one in flight)
+                if (Tof_front_seq != front_seen) {
+                    front_seen    = Tof_front_seq;
+                    RawRangeFront = Tof_front_mm;
                     Front_mm      = RawRangeFront > 0 ? RawRangeFront : 9999;
                     Front_ms      = millis();
                 }
@@ -522,14 +621,9 @@ float sensor_read(void) {
         if (Over_g == 0.0) Over_g = acc_norm;
     }
 
-    // Battery voltage check
-    Voltage   = ina3221.getVoltage(INA3221_CH2);
-    if (Motor_test >= 0) {  // bench motor test only: three more I2C reads
-        Current_a[0] = ina3221.getCurrent(INA3221_CH1);
-        Current_a[1] = ina3221.getCurrent(INA3221_CH2);
-        Current_a[2] = ina3221.getCurrent(INA3221_CH3);
-    }
-    baro_update();
+    prof_mark(PROF_HEIGHT, pt);  // the rest of the sensor work: filters, ToF and height (ToF reads included)
+
+    // Battery voltage check (Voltage and the barometer: read by the I2C task)
     filterd_v = voltage_filter.update(Voltage, Control_period);
 
     if (Under_voltage_flag != UNDER_VOLTAGE_COUNT) {
@@ -543,5 +637,6 @@ float sensor_read(void) {
     preMode = Mode;  // 今のモードを記憶
 
     uint32_t et = micros();
+    prof_mark(PROF_SENSOR, st);
     return (et - st) * 1.0e-6;
 }

@@ -9,6 +9,7 @@
 //   bb get <seq>   -> "BB <bytes>", then that many raw bytes (format: blackbox.cpp)
 //   bb erase       -> every saved flight gone, numbering from 1 again
 //   mem            -> RAM and flash, one JSON line
+//   prof           -> slowest time (us) of each loop part since the last prof
 //   flow [reset]   -> floor sensor live, one JSON line (reset zeroes the distance moved)
 //   motors [duty]  -> PROPS OFF: each motor alone at duty (0.3) for 2 s: battery sag, current, vibration
 //   motors rr [duty] -> PROPS OFF: only that motor, 5 times 2 s on, 2 s off (fr, fl, rr, rl)
@@ -176,7 +177,7 @@ static void run(char *line) {
     char *cmd = strtok(line, " \t"), *arg = strtok(NULL, " \t");
     if (!cmd) return;
     if (!strcmp(cmd, "help")) {
-        Client.print("version | bb | bb get <seq> | bb erase | mem | flow [reset] | motors [fr|fl|rr|rl] [duty] (props off!) | thrust fr|fl|rr|rl|all props [max] (props on, strapped!) | ota <bytes>\nend\n");
+        Client.print("version | bb | bb get <seq> | bb erase | mem | flow [reset] | prof | motors [fr|fl|rr|rl] [duty] (props off!) | thrust fr|fl|rr|rl|all props [max] (props on, strapped!) | ota <bytes>\nend\n");
     } else if (!strcmp(cmd, "version")) {
         Client.printf("StampFly %s\nend\n", FW_VERSION);
     } else if (Mode != PARKING_MODE) {

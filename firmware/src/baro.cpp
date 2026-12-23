@@ -57,10 +57,8 @@ bool baro_init(void) {
 
 bool baro_ok(void) { return Addr != 0; }
 
-void baro_update(void) {
-    static uint8_t div = 0;
-    if (!Addr || ++div < 16) return;
-    div = 0;
+void baro_read(void) {
+    if (!Addr) return;
     uint8_t d[6];
     if (!read_regs(0xF7, d, 6)) return;
     const int32_t adc_p = ((int32_t)d[0] << 12) | ((int32_t)d[1] << 4) | (d[2] >> 4);
