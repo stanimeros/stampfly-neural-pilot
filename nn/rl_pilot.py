@@ -115,6 +115,7 @@ def e2e_start(s, m, rng):
     s.floor = True
     k = m.sum()
     s.z[m], s.vz[m], s.z_est[m], s.vz_est[m] = S.Z_REST, 0, S.Z_REST, 0
+    s.fw_alt.raw[m] = S.Z_REST  # s.below: not the last flight's
     s.on_ground[m] = True
     for a in ("roll", "pitch", "p", "q", "r", "roll_m", "pitch_m", "p_m", "q_m", "r_m", "u", "v"):
         getattr(s, a)[m] = 0
@@ -132,7 +133,7 @@ def snap_start(s, m, rng):
     """Drones m (after e2e_start): in the air instead, as if in the middle of a flight. Pilot.reset comes after."""
     k = m.sum()
     s.phase[m], s.on_ground[m] = FLYING, False
-    s.z[m] = s.z_est[m] = rng.uniform(0.3, 1.5, k)
+    s.z[m] = s.z_est[m] = s.fw_alt.raw[m] = rng.uniform(0.3, 1.5, k)
     s.vz[m] = s.vz_est[m] = s.vz_est_n[m] = rng.normal(0, 0.25, k)
     for a, sd in (("roll", 0.07), ("pitch", 0.07), ("p", 0.3), ("q", 0.3), ("u", 0.3), ("v", 0.3)):
         getattr(s, a)[m] = rng.normal(0, sd, k)
@@ -167,7 +168,7 @@ def e2e_sticks(s, cut=CUT_M):
     s.stick[up] = s.vz_cmd[up] = 0
     s.stick_left[up] = s.rng.uniform(0.5, 3.0, up.sum())
     s.v_slow += (s.vmeas - s.v_slow) * DT / (DT + 0.005)
-    s.low_v = np.where(s.v_slow < POWER_LIMIT, s.low_v + 1, 0)
+    s.low_v = np.where((s.v_slow < POWER_LIMIT) & (s.drain > EASY_DRAIN), s.low_v + 1, 0)
     ph[(ph == FLYING) & ((s.t >= s.land_at) | (s.low_v >= LOW_LOOPS))] = LANDING
     ph[(ph == LANDING) & (s.below < cut)] = LANDED
     take, down = ph == TAKEOFF, (ph == LANDING) | (ph == LANDED)
@@ -237,6 +238,15 @@ TAKE_MAX_S = 7.0  # s from the motors starting: a take-off takes 3-6 (0.8 m, slo
 # 20M with snapshots after whole flights made all four stages better (p24a -> p24); from step 0 they cost the take-off (p23).
 # Simpler scoring at first did not help (p25).
 PROGRESS = 0.5, 0.6
+# Two phases (the user's idea, 2026-12-24), the way p20 -> p22 went, still the best: first --easy (whole flights, a battery that hardly
+# tires and never makes it land, simpler scoring: less weight on tilt and on going past the take-off height, none on power),
+# then --start from it with the snapshots, the real battery and the full scoring. Networks are always compared on the real one.
+EASY = np.array([  # climb height place slip tilt nose wobble motors power
+    [0.40, 0.00, 0.00, 0.25, 0.00, 0.10, 0.15, 0.10, 0.00],
+    [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.05, 0.00],
+    [0.15, 0.05, 0.00, 0.45, 0.15, 0.10, 0.05, 0.05, 0.00],
+    [0.30, 0.00, 0.00, 0.15, 0.00, 0.10, 0.10, 0.10, 0.00]])
+EASY_OVER_W, EASY_DRAIN = 0.6, 0.0006  # V/s
 
 
 def stage_of(s, c):
@@ -264,8 +274,8 @@ def errors(s, c, dduty, duty):
         np.clip(((duty / height.hover_duty(s.vmeas)[:, None]) ** 3).mean(1) - 1, -0.1, 0.5)], 1)
 
 
-def formula(stage, x):
-    return (WEIGHTS[stage] * x / PID_ERR[stage]).sum(1)
+def formula(stage, x, easy=False):
+    return ((EASY if easy else WEIGHTS)[stage] * x / PID_ERR[stage]).sum(1)
 
 
 def points(J):
@@ -451,6 +461,7 @@ class PilotEnv(VecEnv):
         self.rng = np.random.default_rng(seed + 1)
         self.difficulty = 0.0
         self.snap = SNAP  # share of snapshots; 0 for the warm start, which copies the PID on whole flights
+        self.easy = False
         self.anchor_w, self.anchor = 0.0, None  # frozen weights of the PID copy (train())
         super().__init__(n, spaces.Box(-5, 5, (N_OBS + N_PRIV,), np.float32), spaces.Box(-1, 1, (N_ACT,), np.float32))
         self.ep_ret = np.zeros(n)
@@ -466,6 +477,8 @@ class PilotEnv(VecEnv):
         self.s.reset(m)
         apply_issues(self.s, m, self.difficulty, self.rng)
         self.s.hits = self.difficulty > 0  # as hard as the difficulty (hit_k)
+        if self.easy:
+            self.s.drain[m] = EASY_DRAIN
         e2e_start(self.s, m, self.rng)
         snap = m & (self.rng.random(self.num_envs) < self.snap)
         if snap.any():
@@ -501,7 +514,7 @@ class PilotEnv(VecEnv):
         stage = stage_of(s, c)
         x = errors(s, c, duty - self.last_duty, duty)
         self.last_duty = duty
-        self.J = formula(stage, x)
+        self.J = formula(stage, x, self.easy)
         rew = points(self.J)
         if self.anchor is not None:
             rew = rew - ANCHOR_W * self.anchor_w * ((a - np.clip(nn_forward(self.anchor, self._obs), -1, 1)) ** 2).sum(1)
@@ -514,7 +527,7 @@ class PilotEnv(VecEnv):
         s.top = np.where(s.over_open, np.maximum(s.top, s.z), s.top)
         end = s.over_open & (~first | ((s.phase == FLYING) & (s.vz < 0)) | crashed)
         over = np.where(end & ~crashed, np.clip(s.top - s.take_alt, 0, OVER_CAP), 0.0)
-        rew = rew - OVER_W * TAKE_STEPS * over / OVER_REF
+        rew = rew - (EASY_OVER_W if self.easy else OVER_W) * TAKE_STEPS * over / OVER_REF
         s.over_open &= ~end
         self.ep_ret += rew
         self.ep_len += 1
@@ -752,12 +765,12 @@ class FarmEnv(VecEnv):
 
     def __init__(self, farm_):
         super().__init__(DRONES, spaces.Box(-5, 5, (N_OBS + N_PRIV,), np.float32), spaces.Box(-1, 1, (N_ACT,), np.float32))
-        self.farm, self.difficulty, self.anchor_w, self.anchor, self.snap = farm_, 0.0, 0.0, None, SNAP
+        self.farm, self.difficulty, self.anchor_w, self.anchor, self.snap, self.easy = farm_, 0.0, 0.0, None, SNAP, False
         self.s = types.SimpleNamespace(delay_range=DELAY, lag_range=HEIGHT_LAG)
 
     def collect(self, w, std):
         out = self.farm.collect(w=w, std=std, T=ROUND, difficulty=self.difficulty, anchor_w=self.anchor_w, anchor=self.anchor,
-                                delay_range=self.s.delay_range, lag_range=self.s.lag_range, snap=self.snap)
+                                delay_range=self.s.delay_range, lag_range=self.s.lag_range, snap=self.snap, easy=self.easy)
         O, A, L, W, D = (np.concatenate([o[k] for o in out], 1) for k in range(5))
         cut = [(t, i + q * farm.SHARD, x) for q, o in enumerate(out) for t, i, x in o[6]]
         return O, A, L, W, D, np.concatenate([o[5] for o in out]), cut, [e for o in out for e in o[7]]
@@ -883,7 +896,7 @@ class FromPid(BaseCallback):
         return True
 
 
-def train(steps, path, stage="normal", start=None, snap=SNAP, progressive=False, seed=0):
+def train(steps, path, stage="normal", start=None, snap=SNAP, progressive=False, seed=0, easy=False):
     """Warm start + curriculum. `path` ends up as the best network seen by KeepBest, not the last one. With `start` it
     continues from that network instead of a copy of the PID, held near it at first. Runs are set by steps, not time."""
     OUT.mkdir(exist_ok=True)
@@ -891,7 +904,7 @@ def train(steps, path, stage="normal", start=None, snap=SNAP, progressive=False,
     np.random.seed(seed)
     t0, f = time.time(), farm.Farm(DRONES, seed)
     env = FarmEnv(f)
-    env.snap = snap
+    env.snap, env.easy = (0.0 if easy else snap), easy
     device = farm.fastest_device(lambda: new_model(env).policy, N_OBS + N_PRIV, N_ACT, 8192)
     print(f"{f.n} worker processes flying {DRONES} drones, learning on {device}", flush=True)
     copy = start
@@ -1168,10 +1181,11 @@ if __name__ == "__main__":
     ap.add_argument("--start", type=pathlib.Path, help="train: continue from this network instead of a copy of the PID")
     ap.add_argument("--snap", type=float, default=SNAP, help="train: share of flights that are snapshots; 0 = whole flights only")
     ap.add_argument("--progressive", action="store_true", help="train: whole flights first, then the snapshots (PROGRESS)")
+    ap.add_argument("--easy", action="store_true", help="train: the first of two phases (EASY); then --start from it without this")
     ap.add_argument("--seed", type=int, default=0, help="train: another seed = the same recipe with other luck")
     a = ap.parse_args()
     if a.cmd == "train":
-        train(a.steps, a.policy, a.stage, a.start, a.snap, a.progressive, a.seed)
+        train(a.steps, a.policy, a.stage, a.start, a.snap, a.progressive, a.seed, a.easy)
     elif a.cmd == "accept":
         raise SystemExit(0 if accept(a.policy, stage=a.stage) else 1)
     else:

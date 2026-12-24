@@ -60,7 +60,7 @@ def _worker(pipe, seeds, seed=0):
                 for k in seeds:
                     e = envs.get(k) or R.PilotEnv(SHARD, k + 1000 * seed)
                     e.difficulty, e.anchor_w, e.anchor = x["difficulty"], x["anchor_w"], x["anchor"]
-                    e.s.delay_range, e.s.lag_range, e.snap = x["delay_range"], x["lag_range"], x["snap"]
+                    e.s.delay_range, e.s.lag_range, e.snap, e.easy = x["delay_range"], x["lag_range"], x["snap"], x["easy"]
                     if k not in envs:
                         e.full = e.reset()
                         envs[k] = e
