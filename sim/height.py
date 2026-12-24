@@ -27,6 +27,9 @@ HIT_EVERY = 6.0          # s, mean time between hits (kicks / brief thrust loss)
 # m/s^2, s: wandering vertical air. Was 0.25, fitted to the real PID hold of the old firmware (7.1 cm) with ex 1.8; with
 # ex 1.0, 2 loops of motor delay and the firmware's estimators, the 0.11.11 hover (alt sd 1.5-2.3 cm over 4.4 s) fits 0.07
 AIR_SD, AIR_TAU = 0.07, 1.0
+# V/s the battery drops in flight: the 9 real flights over 30 s (v10, v11) 1.6-3.4 mV/s, 1.4 at the end of the tired ones.
+# Until 2026-12-24 0.6 mV/s: a 2-minute flight hardly tired it
+DRAIN = (0.0014, 0.0034)
 Z_MIN, Z_MAX = 0.35, 1.2  # the pilot does not press down below / up above (firmware: ALT_REF_CAP)
 
 
@@ -48,7 +51,7 @@ class Sim:
     def reset(self, m):
         if not hasattr(self, "z"):
             for k in ("z vz ue air air_sd air_tau stick stick_left v_oc u_h ex tau drag "
-                      "r_bat t z_est vz_est noise_k hit_next hit_acc hit_left").split():
+                      "r_bat drain t z_est vz_est noise_k hit_next hit_acc hit_left").split():
                 setattr(self, k, np.zeros(self.n))
         k = m.sum()
         self.z[m] = self.rng.uniform(0.4, 1.0, k)
@@ -60,6 +63,7 @@ class Sim:
         self.drag[m] = self._u(0.1, 0.8, m, 0.4)
         self.r_bat[m] = self._u(0.1, 0.35, m, 0.2)  # V of sag per unit duty above hover
         self.v_oc[m] = self.rng.uniform(3.5, 4.15, k)
+        self.drain[m] = self._u(*DRAIN, m, 0.0025)
         self.ue[m] = hover_duty(self.v_oc[m]) * self.v_oc[m] * self.u_h[m]
         self.air_sd[m] = self._u(AIR_SD * 0.5, AIR_SD * 1.5, m, AIR_SD)
         self.air_tau[m] = self._u(AIR_TAU * 0.5, AIR_TAU * 2, m, AIR_TAU)

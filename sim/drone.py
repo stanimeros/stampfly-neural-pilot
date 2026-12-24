@@ -451,7 +451,7 @@ class Sim3D(height.Sim):
             self.z = np.maximum(self.z, Z_REST)
             self.vz = np.where(touch, np.maximum(self.vz, 0), self.vz)
             self.on_ground = touch & (a <= 0)  # pushed into the floor: resting; thrust above weight lifts off
-        self.v_oc -= 0.0006 * h
+        self.v_oc -= self.drain * h
         if floor:
             return landed_hard | (self.z > 2.5) | ((self.surf_hit > 0) & (self.z < self.surf_hit + Z_REST))
         return (self.z < 0.03) | (self.z > 2.5)
