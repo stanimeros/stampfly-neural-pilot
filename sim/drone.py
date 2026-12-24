@@ -382,8 +382,9 @@ class Sim3D(height.Sim):
 
     @property
     def below(self):
-        """The bottom ToF's own distance (firmware: Clearance), without what is left of wrong steps in the height."""
-        return self.z_est - self.surf_err
+        """The bottom ToF's own distance (firmware: Clearance) to whatever is below, furniture included. Until 2026-12-24 the
+        furniture was left out, so nobody kept the firmware's 25 cm from it."""
+        return self.z_est - self.surf_err - self.surf
 
     def _surfaces(self, dt):
         """Fly over edges: onto something, then off it again. Only in free flight (phase 1 of the end-to-end episodes)."""

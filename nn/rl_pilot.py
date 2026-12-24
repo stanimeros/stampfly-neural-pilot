@@ -132,7 +132,7 @@ def snap_start(s, m, rng):
     """Drones m (after e2e_start): in the air instead, as if in the middle of a flight. Pilot.reset comes after."""
     k = m.sum()
     s.phase[m], s.on_ground[m] = FLYING, False
-    s.z[m] = s.z_est[m] = rng.uniform(0.3, 1.7, k)
+    s.z[m] = s.z_est[m] = rng.uniform(0.3, 1.5, k)
     s.vz[m] = s.vz_est[m] = s.vz_est_n[m] = rng.normal(0, 0.25, k)
     for a, sd in (("roll", 0.07), ("pitch", 0.07), ("p", 0.3), ("q", 0.3), ("u", 0.3), ("v", 0.3)):
         getattr(s, a)[m] = rng.normal(0, sd, k)
@@ -154,7 +154,7 @@ def snap_memory(s, c, m, rng):
     k = m.sum()
     far = rng.random(k) < 0.5
     off = np.where(far, rng.uniform(-SNAP_OFF, SNAP_OFF, k), rng.normal(0, 0.08, k))
-    c.z_hold[m] = np.clip(s.z_est[m] + off, 0.3, 1.5)
+    c.z_hold[m] = np.clip(s.z_est[m] + off, 0.3, 1.1)  # the firmware holds no higher
     c.integ[m] = np.where(far, rng.uniform(-I_VZ_MAX, I_VZ_MAX, k), rng.normal(0, 0.3, k))
     c.iy[m] = rng.uniform(-I_YAW_MAX, I_YAW_MAX, k) * far
 
@@ -212,10 +212,10 @@ STAGES = ("take-off", "hold", "move", "landing")
 # power  -      above plain hovering's (motor duties cubed); 0.03 is about what the PID spends more, not measured per stage
 # slip   m/s    sideways speed nobody asked for              motors  duty   change of each motor from loop to loop
 PID_ERR = np.array([  # the PID's average error per stage (pid_errors()), nose: at least 1.1 deg, less is not worth chasing
-    [0.1860, 1, 1, 0.2185, 1, 0.2, 0.3307, 0.0182, 0.03],   # (2026-12-24, real battery; before, 2026-12-23 night: take-off profile 0.7 / 0.3 m/s, test replay with
-    [0.1422, 0.0668, 0.0788, 0.1511, 1, 0.2, 0.2886, 0.0188, 0.03],   # position hold on, roll 280, yaw air 20, ToF blind zone; nose
-    [0.1614, 0.0530, 1, 0.1669, 0.0175, 0.2, 0.3442, 0.0217, 0.03],   # was 2 deg: p14-p16 pointed 0.6-1.3 deg off, PID 0.35)
-    [0.2304, 1, 1, 0.1438, 1, 0.2, 0.3048, 0.0197, 0.03]], float)
+    [0.1860, 1, 1, 0.2201, 1, 0.2, 0.3307, 0.0182, 0.03],   # (2026-12-24, real battery and 25 cm from furniture; before, 2026-12-23 night: take-off profile 0.7 / 0.3 m/s, test replay with
+    [0.1430, 0.0668, 0.0823, 0.1566, 1, 0.2, 0.2959, 0.0190, 0.03],   # position hold on, roll 280, yaw air 20, ToF blind zone; nose
+    [0.1613, 0.0491, 1, 0.1695, 0.0177, 0.2, 0.3422, 0.0215, 0.03],   # was 2 deg: p14-p16 pointed 0.6-1.3 deg off, PID 0.35)
+    [0.2295, 1, 1, 0.1471, 1, 0.2, 0.3070, 0.0198, 0.03]], float)
 WEIGHTS = np.array([  # climb height place slip tilt nose wobble motors power
     [0.40, 0.00, 0.00, 0.25, 0.00, 0.10, 0.15, 0.07, 0.03],   # take-off: rise at the wanted speed, straight up, calmly
     [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.02, 0.03],   # hold: stay at the height and on the spot
@@ -344,10 +344,12 @@ class Pilot:
         self.brake_t = np.where(released, 0.0, self.brake_t + dt)
         self.braking = ~pressing & (self.braking | released) & ~((np.abs(s.vz_est_n) < 0.05) | (self.brake_t > 400 * DT))
         self.was_press = pressing
-        low = (s.z_est < 0.25) & (s.stick > -0.2)
-        following = self.following = pressing | self.braking | low
+        # the firmware's limits (flight_control.cpp): 25 cm from what is below, 1.5 m high, 1.1 m from what is below
+        high = (s.phase == FLYING) & ((s.z_est > 1.5) | (s.below > 1.1))
+        low = (s.below < 0.25) & (s.stick > -0.2) & ~high
+        following = self.following = pressing | self.braking | low | high
         self.z_hold = np.where(following, s.z_est, np.where(arrived, s.take_alt, self.z_hold))
-        vz_cmd = np.where(low, np.maximum(s.vz_cmd, 0.15), s.vz_cmd)
+        vz_cmd = np.where(low, np.maximum(s.vz_cmd, 0.15), np.where(high, np.minimum(s.vz_cmd, -0.15), s.vz_cmd))
         e = self.z_hold - s.z_est
         # error memory: what the PID's integrals hold, from the first step, as firmware/src/nn_core.hpp keeps them (the drone
         # cannot tell it is on the floor; until 2026-12-23 training emptied them there from the sim's truth)
@@ -726,12 +728,12 @@ class FarmEnv(VecEnv):
 
     def __init__(self, farm_):
         super().__init__(DRONES, spaces.Box(-5, 5, (N_OBS + N_PRIV,), np.float32), spaces.Box(-1, 1, (N_ACT,), np.float32))
-        self.farm, self.difficulty, self.anchor_w, self.anchor = farm_, 0.0, 0.0, None
+        self.farm, self.difficulty, self.anchor_w, self.anchor, self.snap = farm_, 0.0, 0.0, None, SNAP
         self.s = types.SimpleNamespace(delay_range=DELAY, lag_range=HEIGHT_LAG)
 
     def collect(self, w, std):
         out = self.farm.collect(w=w, std=std, T=ROUND, difficulty=self.difficulty, anchor_w=self.anchor_w, anchor=self.anchor,
-                                delay_range=self.s.delay_range, lag_range=self.s.lag_range)
+                                delay_range=self.s.delay_range, lag_range=self.s.lag_range, snap=self.snap)
         O, A, L, W, D = (np.concatenate([o[k] for o in out], 1) for k in range(5))
         cut = [(t, i + q * farm.SHARD, x) for q, o in enumerate(out) for t, i, x in o[6]]
         return O, A, L, W, D, np.concatenate([o[5] for o in out]), cut, [e for o in out for e in o[7]]
@@ -845,12 +847,13 @@ class FromPid(BaseCallback):
         return True
 
 
-def train(steps, path, stage="normal", start=None):
+def train(steps, path, stage="normal", start=None, snap=SNAP):
     """Warm start + curriculum. `path` ends up as the best network seen by KeepBest, not the last one. With `start` it
     continues from that network instead of a copy of the PID, held near it at first. Runs are set by steps, not time."""
     OUT.mkdir(exist_ok=True)
     t0, f = time.time(), farm.Farm(DRONES)
     env = FarmEnv(f)
+    env.snap = snap
     device = farm.fastest_device(lambda: new_model(env).policy, N_OBS + N_PRIV, N_ACT, 8192)
     print(f"{f.n} worker processes flying {DRONES} drones, learning on {device}", flush=True)
     copy = start
@@ -1124,9 +1127,10 @@ if __name__ == "__main__":
     ap.add_argument("--steps", type=float, default=4e7)
     ap.add_argument("--stage", choices=list(STAGE_D), default="normal")
     ap.add_argument("--start", type=pathlib.Path, help="train: continue from this network instead of a copy of the PID")
+    ap.add_argument("--snap", type=float, default=SNAP, help="train: share of flights that are snapshots; 0 = whole flights only")
     a = ap.parse_args()
     if a.cmd == "train":
-        train(a.steps, a.policy, a.stage, a.start)
+        train(a.steps, a.policy, a.stage, a.start, a.snap)
     elif a.cmd == "accept":
         raise SystemExit(0 if accept(a.policy, stage=a.stage) else 1)
     else:

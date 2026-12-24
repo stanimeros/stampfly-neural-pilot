@@ -69,8 +69,12 @@ class FirmwarePID:
         moving = self.state != 0
         self.alt_ref = np.where(moving, z, self.alt_ref)
         self.alt.reset(moving)
-        # Limits: closer than CLEARANCE_MIN_M to the floor and not held down -> climb back
-        low = (z < 0.25) & (stick > -0.2) & ~np.asarray(landing)
+        # Limits: closer than CLEARANCE_MIN_M to what is below and not held down -> climb back; over CEILING_M or further than
+        # CLEARANCE_MAX_M from what is below -> sink gently
+        high = ((z > 1.5) | (sim.below > 1.1)) & ~np.asarray(landing)
+        low = (sim.below < 0.25) & (stick > -0.2) & ~np.asarray(landing) & ~high
+        zref = np.where(high, np.minimum(zref, -0.15), zref)
+        self.alt_ref = np.where(high, np.minimum(self.alt_ref, z), self.alt_ref)
         zref = np.where(landing, -0.15, np.where(low, np.maximum(zref, 0.15), zref))
         self.alt_ref = np.where(low, np.maximum(self.alt_ref, z), self.alt_ref)
         cmd = t0 + self.zdot.update(zref - vz, dt)

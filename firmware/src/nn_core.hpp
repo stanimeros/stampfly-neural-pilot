@@ -99,13 +99,16 @@ struct Core {
         brake_t             = released ? 0.0f : brake_t + dt;
         braking             = !pressing && (braking || released) && !(fabsf(s.vz) < 0.05f || brake_t > 400 * DT);
         was_press           = pressing;
-        const bool low      = s.z < 0.25f && stick > -0.2f;
-        following           = pressing || braking || low;
+        // the limits of flight_control.cpp: 25 cm from what is below, 1.5 m high, 1.1 m from what is below
+        const bool high     = flying && (s.z > 1.5f || s.below > 1.1f);
+        const bool low      = s.below < 0.25f && stick > -0.2f && !high;
+        following           = pressing || braking || low || high;
         if (following)
             z_hold = s.z;
         else if (arrived)
             z_hold = s.take_alt;
         if (low && vz_cmd < 0.15f) vz_cmd = 0.15f;
+        if (high && vz_cmd > -0.15f) vz_cmd = -0.15f;
 
         // error memory, as the PID's integrals; from the first step (motors from standstill, in training too)
         const float er = s.roll_ref - s.roll, ep = s.pitch_ref - s.pitch, e = z_hold - s.z;
