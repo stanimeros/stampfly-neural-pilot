@@ -24,13 +24,14 @@ The PID stays on board: it is what the network is measured against, and it takes
 4. **Do a task by itself.** For example map a room: fly a route, turn to measure the walls with the front sensor, avoid
    obstacles, come back and land.
 
-### Status (2026-12-23)
-- **Firmware 0.11.12** (PID): the app's Test button flies a test flight by itself (hop, thrust / tilt / turn steps, roll and
+### Status (2026-12-24)
+- **Firmware 0.11.13** carries network p22, the first to pass `accept` on the aligned simulator; not flown yet. The PID is on at
+  power-on, the app's PID / Network switch changes it while parked. The app's Test button flies a test flight by itself (hop, thrust / tilt / turn steps, roll and
   pitch swings, landing), recorded at 100 Hz. Position hold works; network p13 (fw 0.11.0) flew but its height was jumpy.
 - **Simulator aligned with the v11 test flights**: it runs the firmware's own height and attitude estimators (ported line by
   line), and its numbers are fitted on the steps and swings replayed through the simulated PID: step responses correlate
   0.90-0.99 with the real ones on full batteries, the swings reach the same tilt.
-- **Next**: PPO from a copy of the PID on the aligned simulator (`nn/`), then `accept`, then a tethered flight.
+- **Next**: a tethered flight of p22, compared with the PID's from the black box; then better training (`nn/`).
 
 ## What we changed over the original firmware
 Original: **https://github.com/m5stack/M5StampFly**. The PID and all its gains are the original ones.
