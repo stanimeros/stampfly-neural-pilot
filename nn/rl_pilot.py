@@ -212,10 +212,10 @@ STAGES = ("take-off", "hold", "move", "landing")
 # power  -      above plain hovering's (motor duties cubed); 0.03 is about what the PID spends more, not measured per stage
 # slip   m/s    sideways speed nobody asked for              motors  duty   change of each motor from loop to loop
 PID_ERR = np.array([  # the PID's average error per stage (pid_errors()), nose: at least 1.1 deg, less is not worth chasing
-    [0.1860, 1, 1, 0.2201, 1, 0.2, 0.3307, 0.0182, 0.03],   # (2026-12-24, real battery and 25 cm from furniture; before, 2026-12-23 night: take-off profile 0.7 / 0.3 m/s, test replay with
-    [0.1430, 0.0668, 0.0823, 0.1566, 1, 0.2, 0.2959, 0.0190, 0.03],   # position hold on, roll 280, yaw air 20, ToF blind zone; nose
-    [0.1613, 0.0491, 1, 0.1695, 0.0177, 0.2, 0.3422, 0.0215, 0.03],   # was 2 deg: p14-p16 pointed 0.6-1.3 deg off, PID 0.35)
-    [0.2295, 1, 1, 0.1471, 1, 0.2, 0.3070, 0.0198, 0.03]], float)
+    [0.1779, 1, 1, 0.2241, 1, 0.2, 0.3318, 0.0183, 0.03],   # (2026-12-24, real battery, 25 cm from furniture, the firmware's edge check and an accelerometer that feels all pushes; before, 2026-12-23 night: take-off profile 0.7 / 0.3 m/s, test replay with
+    [0.1268, 0.0636, 0.0848, 0.1513, 1, 0.2, 0.2810, 0.0187, 0.03],   # position hold on, roll 280, yaw air 20, ToF blind zone; nose
+    [0.1805, 0.0518, 1, 0.1770, 0.0201, 0.2, 0.3456, 0.0218, 0.03],   # was 2 deg: p14-p16 pointed 0.6-1.3 deg off, PID 0.35)
+    [0.2340, 1, 1, 0.1354, 1, 0.2, 0.3118, 0.0195, 0.03]], float)
 WEIGHTS = np.array([  # climb height place slip tilt nose wobble motors power
     [0.40, 0.00, 0.00, 0.25, 0.00, 0.10, 0.15, 0.07, 0.03],   # take-off: rise at the wanted speed, straight up, calmly
     [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.02, 0.03],   # hold: stay at the height and on the spot
@@ -231,6 +231,12 @@ TOUCH_W, TOUCH_PID, LAND_STEPS = 0.25, 0.58, 2700  # TOUCH_PID 0.93 until 2026-1
 # p22: 0.9 and capped at 6.5 cm (0.6 and 10 until p21: worst 10% 5.4 cm, PID 3.8); the cap keeps it below a crash (772 points)
 OVER_W, OVER_REF, OVER_CAP, TAKE_STEPS = 0.9, 0.05, 0.065, 660
 TAKE_MAX_S = 7.0  # s from the motors starting: a take-off takes 3-6 (0.8 m, slowing down near it, spin-up included)
+
+
+# Progressive training (the user's idea, 2026-12-24): whole flights first, the snapshots come in over PROGRESS (shares of the run).
+# 20M with snapshots after whole flights made all four stages better (p24a -> p24); from step 0 they cost the take-off (p23).
+# Simpler scoring at first did not help (p25).
+PROGRESS = 0.5, 0.6
 
 
 def stage_of(s, c):
@@ -570,6 +576,24 @@ class DelayRamp(BaseCallback):
         return True
 
 
+class Progressive(BaseCallback):
+    """Whole flights at first; the snapshots come in over PROGRESS."""
+
+    def __init__(self, total, snap):
+        super().__init__()
+        self.total, self.snap = total, snap
+
+    def _on_training_start(self):
+        self._on_step()
+
+    def _on_step(self):
+        a, b = PROGRESS
+        k = float(np.clip((self.num_timesteps / self.total - a) / (b - a), 0, 1))
+        self.training_env.snap = k * self.snap
+        self.logger.record("train/snap", k * self.snap)
+        return True
+
+
 class Curriculum(BaseCallback):
     """Problems ramp in over the first 60% of training: up to MILD in the normal stage, from there to full in the extreme one."""
 
@@ -751,6 +775,9 @@ class FarmEnv(VecEnv):
     env_method, env_is_wrapped, seed = PilotEnv.env_method, PilotEnv.env_is_wrapped, PilotEnv.seed
 
 
+LR_END = 0.2  # the learning rate at the end of the run, as a share of the start's
+
+
 class FarmPPO(PPO):
     """PPO whose rounds are flown by the workers, network included; here only the critic's values and the learning."""
 
@@ -780,35 +807,44 @@ class FarmPPO(PPO):
 
     def train(self):
         """SB3's PPO.train(), with the whole round on the learning device from the start: copying every batch cost more than
-        learning from it."""
+        learning from it. Unlike SB3's: when the pilot has changed enough for this round (target_kl) only the pilot stops, the critic
+        goes through all its batches; their gradients are clipped apart; the pilot's steps shrink over the run (LR_END).
+        Until 2026-12-24 (p25) the critic stopped too, often after 3-12 of 80 batches and just when it was most wrong."""
         self.policy.set_training_mode(True)
         buf, p, dev = self.rollout_buffer, self.policy, self.device
         X, A, L, G, Q = (torch.as_tensor(x.reshape(-1, *x.shape[2:]), dtype=torch.float32, device=dev)
                          for x in (buf.observations, buf.actions, buf.log_probs, buf.advantages, buf.returns))
-        clip, n, log, kl, go_on = self.clip_range(self._current_progress_remaining), len(X), [], 0.0, True
+        clip, n, log, v_log, go_on = self.clip_range(self._current_progress_remaining), len(X), [], [], True
+        critic = [*p.mlp_extractor.value_net.parameters(), *p.value_net.parameters()]
+        pilot = [*p.mlp_extractor.policy_net.parameters(), *p.action_net.parameters(), p.log_std]
+        lr = self.lr_schedule(1) * (LR_END + (1 - LR_END) * self._current_progress_remaining)
+        for g in p.optimizer.param_groups:
+            g["lr"] = lr
         for _ in range(self.n_epochs):
             for idx in torch.randperm(n, device=dev).split(self.batch_size):
-                v, lp, ent = p.evaluate_actions(X[idx], A[idx])
-                adv, d = G[idx], lp - L[idx]
-                adv, ratio = (adv - adv.mean()) / (adv.std() + 1e-8), d.exp()
-                gain = torch.min(adv * ratio, adv * ratio.clamp(1 - clip, 1 + clip)).mean()
+                if go_on:
+                    v, lp, ent = p.evaluate_actions(X[idx], A[idx])
+                    adv, d = G[idx], lp - L[idx]
+                    adv, ratio = (adv - adv.mean()) / (adv.std() + 1e-8), d.exp()
+                    gain = torch.min(adv * ratio, adv * ratio.clamp(1 - clip, 1 + clip)).mean()
+                    with torch.no_grad():
+                        stats = torch.stack([((ratio - 1) - d).mean(), -gain, ((ratio - 1).abs() > clip).float().mean()])
+                    log.append(stats.tolist())
+                    if self.target_kl is not None and log[-1][0] > 1.5 * self.target_kl:  # the pilot changed enough for this round
+                        go_on = False
+                else:
+                    v = p.predict_values(X[idx])
                 v_loss = ((Q[idx] - v.flatten()) ** 2).mean()
-                with torch.no_grad():
-                    stats = torch.stack([((ratio - 1) - d).mean(), v_loss, -gain, ((ratio - 1).abs() > clip).float().mean()])
-                kl, *_ = row = stats.tolist()
-                log.append(row)
-                if self.target_kl is not None and kl > 1.5 * self.target_kl:  # the pilot changed enough for this round
-                    go_on = False
-                    break
-                p.optimizer.zero_grad()
-                (-gain + self.ent_coef * -ent.mean() + self.vf_coef * v_loss).backward()
-                torch.nn.utils.clip_grad_norm_(p.parameters(), self.max_grad_norm)
+                v_log.append(v_loss.detach())
+                p.optimizer.zero_grad()  # to None: the optimizer leaves a pilot without gradients as it is
+                (self.vf_coef * v_loss + (-gain - self.ent_coef * ent.mean() if go_on else 0)).backward()
+                for part in (pilot, critic):
+                    torch.nn.utils.clip_grad_norm_(part, self.max_grad_norm)
                 p.optimizer.step()
-            if not go_on:
-                break
         self._n_updates += self.n_epochs
-        for k, v in zip(("approx_kl", "value_loss", "policy_gradient_loss", "clip_fraction"), np.mean(log, 0)):
+        for k, v in zip(("approx_kl", "policy_gradient_loss", "clip_fraction"), np.mean(log, 0)):
             self.logger.record("train/" + k, float(v))
+        self.logger.record("train/value_loss", float(torch.stack(v_log).mean()) if v_log else 0.0)
         self.logger.record("train/batches", len(log))
         self.logger.record("train/std", float(p.log_std.exp().mean()))
         self.logger.record("train/explained_variance", float(1 - np.var(buf.returns - buf.values) / (np.var(buf.returns) + 1e-9)))
@@ -847,18 +883,20 @@ class FromPid(BaseCallback):
         return True
 
 
-def train(steps, path, stage="normal", start=None, snap=SNAP):
+def train(steps, path, stage="normal", start=None, snap=SNAP, progressive=False, seed=0):
     """Warm start + curriculum. `path` ends up as the best network seen by KeepBest, not the last one. With `start` it
     continues from that network instead of a copy of the PID, held near it at first. Runs are set by steps, not time."""
     OUT.mkdir(exist_ok=True)
-    t0, f = time.time(), farm.Farm(DRONES)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    t0, f = time.time(), farm.Farm(DRONES, seed)
     env = FarmEnv(f)
     env.snap = snap
     device = farm.fastest_device(lambda: new_model(env).policy, N_OBS + N_PRIV, N_ACT, 8192)
     print(f"{f.n} worker processes flying {DRONES} drones, learning on {device}", flush=True)
     copy = start
     if not start:
-        teacher = PilotEnv(256)
+        teacher = PilotEnv(256, 1000 * seed)
         teacher.s.lag_range, teacher.difficulty, teacher.snap = HEIGHT_LAG, STAGE_D[stage][1] / 2, 0
         model = new_model(env)  # the copying uses small batches: fastest on the processor
         warm_start(model, teacher, pid_examples(teacher, 50.0))
@@ -876,7 +914,8 @@ def train(steps, path, stage="normal", start=None, snap=SNAP):
     kb._on_step()  # the copy is the first "best"
     print(f"preparation took {time.time() - t0:.0f} s", flush=True)
     t1 = time.time()
-    model.learn(int(steps), callback=[FromPid(steps), Curriculum(steps, stage), DelayRamp(1 if start else steps), kb])
+    model.learn(int(steps), callback=[FromPid(steps), Curriculum(steps, stage), DelayRamp(1 if start else steps), kb]
+                + ([Progressive(steps, snap)] if progressive else []))
     print(f"best saved as {path}; {model.num_timesteps / 1e6:.1f}M steps in {time.time() - t1:.0f} s, "
           f"{model.num_timesteps / (time.time() - t1) / 1e3:.0f}k steps/s with the checks", flush=True)
     f.close()
@@ -1128,9 +1167,11 @@ if __name__ == "__main__":
     ap.add_argument("--stage", choices=list(STAGE_D), default="normal")
     ap.add_argument("--start", type=pathlib.Path, help="train: continue from this network instead of a copy of the PID")
     ap.add_argument("--snap", type=float, default=SNAP, help="train: share of flights that are snapshots; 0 = whole flights only")
+    ap.add_argument("--progressive", action="store_true", help="train: whole flights first, then the snapshots (PROGRESS)")
+    ap.add_argument("--seed", type=int, default=0, help="train: another seed = the same recipe with other luck")
     a = ap.parse_args()
     if a.cmd == "train":
-        train(a.steps, a.policy, a.stage, a.start, a.snap)
+        train(a.steps, a.policy, a.stage, a.start, a.snap, a.progressive, a.seed)
     elif a.cmd == "accept":
         raise SystemExit(0 if accept(a.policy, stage=a.stage) else 1)
     else:

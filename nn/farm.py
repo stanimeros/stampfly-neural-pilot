@@ -45,9 +45,9 @@ def _collect(env, w, std, T, rng):
     return O, A, L, W, D, full, cut, eps
 
 
-def _worker(pipe, seeds):
+def _worker(pipe, seeds, seed=0):
     from nn import rl_pilot as R
-    envs, rng = {}, np.random.default_rng([seeds[0], 99]) if seeds else None
+    envs, rng = {}, np.random.default_rng([seeds[0], 99, seed]) if seeds else None
     while True:
         what, x = pipe.recv()
         if what == "stop":
@@ -58,7 +58,7 @@ def _worker(pipe, seeds):
             else:  # collect
                 out = []
                 for k in seeds:
-                    e = envs.get(k) or R.PilotEnv(SHARD, k)
+                    e = envs.get(k) or R.PilotEnv(SHARD, k + 1000 * seed)
                     e.difficulty, e.anchor_w, e.anchor = x["difficulty"], x["anchor_w"], x["anchor"]
                     e.s.delay_range, e.s.lag_range, e.snap = x["delay_range"], x["lag_range"], x["snap"]
                     if k not in envs:
@@ -72,7 +72,7 @@ def _worker(pipe, seeds):
 
 
 class Farm:
-    def __init__(self, drones=0):
+    def __init__(self, drones=0, seed=0):
         shards = list(range(drones // SHARD))
         self.n = min(cores(), len(shards)) if shards else cores()
         one = {k: "1" for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")}
@@ -81,7 +81,7 @@ class Farm:
         ctx, self.pipes, self.procs = mp.get_context("spawn"), [], []
         for k in range(self.n):
             a, b = ctx.Pipe()
-            p = ctx.Process(target=_worker, args=(b, shards[k::self.n]), daemon=True)
+            p = ctx.Process(target=_worker, args=(b, shards[k::self.n], seed), daemon=True)
             p.start()
             b.close()
             self.pipes.append(a)

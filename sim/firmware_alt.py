@@ -10,6 +10,7 @@ thrust change and the PID's answer. Ported line for line, quirks included:
     beta -0.01. It gets Az in g and integrates it as m/s^2 (stock): the accelerometer counts ~10x too little, so the
     climb speed mostly comes from the held, late ToF.
   - a loop that is paused (the ToF read freezes it, drone.py PAUSE_*) does not run: the next one gets the longer dt
+Over furniture the ToF reading goes through the firmware's edge check first (`surface`, firmware_surface.py).
 Sim3D uses it when its `fw_alt` is set (one of these, sized like the sim).
 """
 import numpy as np
@@ -35,13 +36,13 @@ class Lowpass:
 
 
 class FirmwareAlt:
-    def __init__(self, n, rng, tof_every=TOF_EVERY, tof_late=TOF_LATE, noise=TOF_NOISE):
+    def __init__(self, n, rng, tof_every=TOF_EVERY, tof_late=TOF_LATE, noise=TOF_NOISE, surface=None):
         self.n, self.rng, self.every, self.late, self.noise = n, rng, tof_every, tof_late, noise
         self.ring = np.zeros((RING, n))
         self.late = np.full(n, tof_late)  # per drone; Sim3D adds its lag_range on top
         self.pos = 0
         self.count = rng.integers(0, tof_every, n)
-        self.tof = np.zeros(n)
+        self.tof, self.raw, self.surface = np.zeros(n), np.zeros(n), surface  # raw: the last reading (firmware Range)
         self.dt_acc = np.zeros(n)
         self.alt_f, self.azd_f, self.az_f = Lowpass(n, 0.005), Lowpass(n, 0.1), Lowpass(n, 0.1)
         self.alt, self.vel, self.bias = np.zeros(n), np.zeros(n), np.zeros(n)
@@ -52,7 +53,9 @@ class FirmwareAlt:
         z = np.broadcast_to(z, (self.n,))[m]  # z, vz: one value or one per drone (all n)
         vz = np.broadcast_to(vz, (self.n,))[m]
         self.ring[:, m] = z
-        self.tof[m] = z
+        self.tof[m] = self.raw[m] = z
+        if self.surface is not None:
+            self.surface.reset(m, self.raw, np.where(m, np.bincount(np.flatnonzero(m), vz, self.n), 0.0), air=np.where(z > 0.2, 99, 0))
         self.alt_f.x[m], self.azd_f.x[m], self.az_f.x[m] = z, 0, 0
         self.dt_acc[m] = 0
         self.P[m] = self._settled_P(settle_loops, dt)  # Alt_kalman::reset (P = 100 I), then the first seconds of a flight
@@ -72,8 +75,9 @@ class FirmwareAlt:
             cls._P_cache[(loops, dt)] = one.P[0].copy()
         return cls._P_cache[(loops, dt)]
 
-    def step(self, z_true, acc_g, dt, active=None):
-        """One loop: the true height (m) and the accelerometer's push (g, 1 hovering). active: drones whose loop runs."""
+    def step(self, z_true, acc_g, dt, active=None, lost=None):
+        """One loop: the true distance to what is below (m) and the accelerometer's push (g, 1 hovering). active: drones whose
+        loop runs; lost: nothing in range (firmware: a 0 reading, the last one stays)."""
         active = np.ones(self.n, bool) if active is None else active
         self.pos = (self.pos + 1) % len(self.ring)
         self.ring[self.pos] = z_true
@@ -81,11 +85,18 @@ class FirmwareAlt:
         h = self.dt_acc
         run = active
         self.count -= run
+        if self.surface is not None:
+            self.surface.push((acc_g - 1.0) * 9.81, dt)
         fresh = run & (self.count <= 0)
         if fresh.any():
             seen = self.ring[(self.pos - self.late) % len(self.ring), np.arange(self.n)]
             read = np.round((seen + self.rng.normal(0, self.noise, self.n)) * 1000) / 1000  # mm
-            self.tof = np.where(fresh, read, self.tof)
+            got = fresh & ~lost if lost is not None else fresh
+            self.raw = np.where(got, read, self.raw)
+            if self.surface is not None:
+                self.surface.read(got, read)
+                read = read + self.surface.off
+            self.tof = np.where(got, read, self.tof)
             self.count = np.where(fresh, self.every, self.count)
         altitude = self.alt_f.update(self.tof, h, run)
         az = self.az_f.update(self.azd_f.update(acc_g - 1.0, h, run), h, run)

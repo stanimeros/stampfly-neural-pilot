@@ -20,6 +20,7 @@ import numpy as np
 
 from sim import height
 from sim.firmware_ahrs import FirmwareAhrs
+from sim.firmware_surface import Surface
 from sim.firmware_alt import TOF_LATE, FirmwareAlt
 from sim.height import G, hover_duty
 
@@ -70,23 +71,22 @@ BLIND = (0.03, 0.07)
 # Late height: lag_range = (lo, hi) s of extra bottom ToF delay per drone, on top of the fitted TOF_LATE (firmware_alt.py),
 # set by whoever runs the sim (default none). Until 2026-12-23 a separate delay-and-noise model stood in for the firmware's
 # estimate; firmware_alt.py replaced it.
-# Steps and furniture (self.surfaces = True): the bottom ToF measures to whatever is below, so over a step the height
-# reading jumps although the drone has not moved, until the firmware notices and takes it out (up to SURF_LEFT of it wrong).
-# As firmware 0.11.2: a sharp edge over SURF_SMALL at the next reading (SURF_FAST), a sloping one (couch cushion: the rest
-# of them) by the slower check (SURF_SLOW), a smaller one never: the drone follows it.
+# Steps and furniture (self.surfaces = True): the bottom ToF measures to whatever is below; the firmware's edge check
+# (firmware_surface.py) works out from it and the accelerometer what the drone moved and what the surface did, mistakes included.
+# Until 2026-12-24 edges were always found, up to 10% of their height wrong, and a climb was never taken for one; on the drone it was.
 # The furniture can be hit (until p16 the drone fell through it): also for a moment after leaving it, half the time, still
 # being next to its edge. v10 flights 6 and 7 fell back onto the couch they had just left.
-SURF_H, SURF_LEFT, SURF_EVERY, SURF_SMALL = (0.08, 0.6), 0.1, 4.0, 0.15
-SURF_SHARP, SURF_FAST, SURF_SLOW = 0.7, (0.02, 0.08), (0.1, 0.5)
+SURF_H, SURF_EVERY = (0.08, 0.6), 4.0
+SURF_SHARP, SURF_SLIDE = 0.7, (1.0, 6.0)  # share of sharp edges; over the others (cushions) the reading slides, m/s
+SURF_LOST = 0.3, (0.0, 0.12)              # share of edges where the ToF sees nothing for a moment, s
 SURF_BESIDE = (0.2, 0.8)  # s beside the edge
-SURF_SLIDE = 0.5  # m/s: over a sloping edge (the slow check's case) the reading slides, under the 150 mm-per-reading jump
-                  # the edge check catches at once (sensor.cpp EDGE_MM); what the firmware's own height filter is fed
 # Floor sensor (PMW3901, firmware flow.cpp): a speed over the floor every FLOW_EVERY loops, FLOW_LATE loops old, scale and
 # noise per drone; blind now and then (v9 flight 2: 10% of the time), below 8 cm and above 2 m.
 FLOW_EVERY, FLOW_LATE, FLOW_SCALE, FLOW_NOISE = 6, (2, 12), (0.85, 1.15), 0.05
 FLOW_SEES, FLOW_BLIND = 9.0, (0.3, 2.0)  # s: mean time between blind spots, how long one lasts
 AIR_XY, AIR_XY_TAU = 0.08, 1.5           # m/s^2, s: wandering sideways push, fitted on v10 flight 2 (hold: 0.17 x 0.11 m in 18 s, sim 0.16 x 0.12)
 ACC_NOISE = 0.3  # g per physics step, ~0.05 g after the 30 ms filter (propeller vibration)
+ACC_BIAS = (-0.08, -0.02)  # g: in flight it reads low (10 real flights: -0.03 to -0.067 on average); until 2026-12-24 +-0.05
 
 
 def stick_tilt_ref(x):
@@ -153,7 +153,7 @@ class Sim3D(height.Sim):
         flights). Both start from the drones' state at their first step (hfresh)."""
         self.fw_alt = self.fw_ahrs = None
         super().__init__(n, seed, randomize, hits)
-        self.fw_alt, self.fw_ahrs = FirmwareAlt(n, self.rng), FirmwareAhrs(n, self.rng)
+        self.fw_alt, self.fw_ahrs = FirmwareAlt(n, self.rng, surface=Surface(n)), FirmwareAhrs(n, self.rng)
         self.fw_alt.late[:] = self.tof_late  # the first reset ran before it existed
         self.hfresh[:] = True
 
@@ -175,11 +175,12 @@ class Sim3D(height.Sim):
             self.acc, self.acc_bias = np.ones(n), np.zeros(n)
             self.acc_m = np.ones(n)  # the accelerometer as the loop last read it
             self.tick, self.duty_held = np.zeros(n, int), np.zeros((n, 4))
-            # surface height below, time to the next edge, error of the height reading: wanted, now, slow copy
-            self.surf, self.surf_t, self.surf_fix = np.zeros(n), np.zeros(n), np.zeros(n)
-            self.surf_goal, self.surf_rest, self.surf_err = (np.zeros(n) for _ in range(3))
-            self.surf_edge, self.surf_small, self.surf_sharp = np.zeros(n, bool), np.zeros(n, bool), np.zeros(n, bool)
-            self.surf_seen = np.zeros(n)
+            # surface height below, the same as the ToF's reading slides over its edge, time to the next edge, time without a
+            # reading, error of the height reading (what the edge check made of it all)
+            self.surf, self.surf_seen, self.surf_slide = np.zeros(n), np.zeros(n), np.full(n, 99.0)
+            self.surf_t, self.surf_lost, self.surf_err = np.zeros(n), np.zeros(n), np.zeros(n)
+            self.surf_edge = np.zeros(n, bool)
+            self.felt = np.ones(n)  # g along the body, from every push but gravity
             self.surf_hit, self.beside_t = np.zeros(n), np.zeros(n)  # height of what it can hit, time left beside it
             self.hold = PosHold(n)
             self.slope = np.zeros((n, 2))  # roll, pitch of what it stands on (rad)
@@ -217,14 +218,13 @@ class Sim3D(height.Sim):
         if self.fw_alt is not None:
             self.fw_alt.late[m] = self.tof_late[m]
         self.hfresh[m] = True
-        for a in (self.surf, self.surf_fix, self.surf_goal, self.surf_rest, self.surf_err, self.surf_hit, self.beside_t,
-                  self.surf_seen):
+        for a in (self.surf, self.surf_lost, self.surf_err, self.surf_hit, self.beside_t, self.surf_seen):
             a[m] = 0
-        self.surf_edge[m] = self.surf_sharp[m] = False
+        self.surf_edge[m] = False
         self.surf_t[m] = self.rng.exponential(SURF_EVERY, k)
         self.acc[m] = self.acc_m[m] = 1.0
         self.tick[m] = self.rng.integers(0, PAUSE_EVERY * len(PAUSE_LOOPS), k)
-        self.acc_bias[m] = self._u(-0.05, 0.05, m, 0.0)
+        self.acc_bias[m] = self._u(*ACC_BIAS, m, -0.05)
         d0 = hover_duty(self.v_oc[m])
         self.dbuf[m] = d0[:, None, None]
         self.u4[m] = (d0 * self.v_oc[m])[:, None]
@@ -327,8 +327,9 @@ class Sim3D(height.Sim):
             thrust = f.sum(1)
             self.ue = thrust ** (1 / self.ex) * hover_duty(v) * v * self.u_h  # so height.Sim sees this thrust
             crashed |= self._z_step(h, v)
-            # vertical accelerometer (g): the push the drone feels, 30 ms filter; on the floor it reads 1
-            feel = np.where(self.on_ground, 1.0, thrust) + self.acc_bias
+            # vertical accelerometer (g): all pushes the drone feels (until 2026-12-24 the motors' only: hits and air moved it
+            # without a trace), 30 ms filter; on the floor it reads 1
+            feel = np.where(self.on_ground, 1.0, self.felt) + self.acc_bias * ~self.on_ground
             self.acc += (feel + self.rng.normal(0, ACC_NOISE, self.n) * self.noise_k - self.acc) * h / 0.03
         # sensors
         k = self.noise_k
@@ -349,13 +350,15 @@ class Sim3D(height.Sim):
         self.vmeas = v + self.rng.normal(0, 0.01, self.n)
         if getattr(self, "surfaces", False):
             self._surfaces(1 / LOOP_HZ)
-        # the firmware's height estimate (firmware_alt.py) from what the bottom ToF reports: over furniture what the
-        # firmware's edge check passes on (sensor.cpp: Range + Surface_offset_mm, _surfaces' surf_seen); near the floor the
+        # the firmware's height estimate (firmware_alt.py) from what the bottom ToF reports: the
+        # distance to it, which the firmware's edge check (firmware_surface.py) turns into a height; near the floor the
         # resting value below the drone's blind height (BLIND)
         floor = getattr(self, "floor", False)
         seen = np.where(floor & (self.z < self.blind), Z_REST, self.z) if floor else self.z
-        seen = seen + (self.surf_seen if getattr(self, "surfaces", False) else 0.0)
-        self.z_est, self.vz_est_n = self.fw_alt.step(seen, self.acc, 1 / LOOP_HZ, ~paused)
+        seen = seen - self.surf_seen
+        self.z_est, self.vz_est_n = self.fw_alt.step(seen, self.acc, 1 / LOOP_HZ, ~paused, self.surf_lost > 0)
+        if self.fw_alt.surface is not None:
+            self.surf_err = self.fw_alt.surface.off - self.surf_seen
         self.acc_m = self.acc.copy()
         for a, x in before.items():
             getattr(self, a)[paused] = x[paused]
@@ -382,29 +385,22 @@ class Sim3D(height.Sim):
 
     @property
     def below(self):
-        """The bottom ToF's own distance (firmware: Clearance) to whatever is below, furniture included. Until 2026-12-24 the
-        furniture was left out, so nobody kept the firmware's 25 cm from it."""
-        return self.z_est - self.surf_err - self.surf
+        """The bottom ToF's last reading (firmware: Clearance): the distance to whatever is below, furniture included."""
+        return self.fw_alt.raw
 
     def _surfaces(self, dt):
         """Fly over edges: onto something, then off it again. Only in free flight (phase 1 of the end-to-end episodes)."""
         free = getattr(self, "phase", np.ones(self.n, int)) == 1
         self.surf_t -= dt
-        self.surf_fix -= dt
+        self.surf_lost -= dt
         on = free & (self.surf_t <= 0) & (self.surf == 0) & (self.z > 0.4)
         off = (self.surf > 0) & ((self.surf_t <= 0) | ~free)
         edge = self.surf_edge = on | off
         if edge.any():
             k = self.n
             h = np.where(on, np.minimum(self.rng.uniform(*SURF_H, k), self.z - 0.25), self.surf)
-            self.surf_goal = np.where(edge, self.surf_rest + np.where(on, -h, h), self.surf_goal)  # the reading jumps
-            left = self.rng.uniform(-SURF_LEFT, SURF_LEFT, k) * h
-            self.surf_small = np.where(on, h < SURF_SMALL, self.surf_small)
-            left = np.where(self.surf_small, -h, left)
-            self.surf_rest = np.where(on, left, np.where(off, 0.0, self.surf_rest))                # what stays wrong after
-            sharp = self.rng.random(k) < SURF_SHARP
-            self.surf_sharp = np.where(edge, sharp, self.surf_sharp)
-            self.surf_fix = np.where(edge, np.where(sharp, self.rng.uniform(*SURF_FAST, k), self.rng.uniform(*SURF_SLOW, k)), self.surf_fix)
+            self.surf_slide = np.where(edge, np.where(self.rng.random(k) < SURF_SHARP, 99.0, self.rng.uniform(*SURF_SLIDE, k)), self.surf_slide)
+            self.surf_lost = np.where(edge & (self.rng.random(k) < SURF_LOST[0]), self.rng.uniform(*SURF_LOST[1], k), self.surf_lost)
             self.beside_t = np.where(off & (self.rng.random(k) < 0.5), self.rng.uniform(*SURF_BESIDE, k), np.where(on, 0.0, self.beside_t))
             # only flying onto it: once the pilot took it down there, leaving must not put it back (p18: half of its crashes)
             self.surf_hit = np.where(on, h, self.surf_hit)
@@ -413,12 +409,7 @@ class Sim3D(height.Sim):
         self.beside_t -= dt
         # going down onto it with the button, or landing, is the pilot's doing: no crash
         self.surf_hit = np.where(free & (self.stick >= 0) & ((self.surf > 0) | (self.beside_t > 0)), self.surf_hit, 0.0)
-        self.surf_goal = np.where(self.surf_fix <= 0, self.surf_rest, self.surf_goal)
-        self.surf_err += (self.surf_goal - self.surf_err) * dt / 0.05
-        # the reading the firmware's height filter gets (fw_alt): a sharp edge is caught on the reading it appears in, so
-        # only what stays wrong; a sloping one slides toward the jump until the slow check catches it
-        slide = self.surf_seen + np.clip(self.surf_goal - self.surf_seen, -SURF_SLIDE * dt, SURF_SLIDE * dt)
-        self.surf_seen = np.where(self.surf_sharp | (self.surf_fix <= 0), self.surf_rest, slide)
+        self.surf_seen += np.clip(self.surf - self.surf_seen, -self.surf_slide * dt, self.surf_slide * dt)
 
     def _z_step(self, h, v):
         """the height physics for one substep of length h, with the thrust already in self.ue."""
@@ -440,6 +431,7 @@ class Sim3D(height.Sim):
                 self.hit_next[new] = self.rng.exponential(height.HIT_EVERY, k)
             a += np.where(self.hit_left > 0, self.hit_acc, 0.0) * getattr(self, "hit_k", 1.0)  # hit_k: how hard, 1 = full
             self.hit_left -= h
+        self.felt = np.clip((a + G) / G / np.maximum(np.cos(self.roll) * np.cos(self.pitch), 0.5), 0, 6)
         self.vz += a * h
         self.z += self.vz * h
         self.t += h
