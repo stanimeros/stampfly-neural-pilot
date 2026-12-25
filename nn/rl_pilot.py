@@ -235,6 +235,12 @@ OVER_W, OVER_REF, OVER_CAP, TAKE_STEPS = 0.9, 0.05, 0.065, 660
 TAKE_MAX_S = 7.0  # s from the motors starting: a take-off takes 3-6 (0.8 m, slowing down near it, spin-up included)
 
 
+# Milestones (the user's idea, 2026-12-25): small points at every step show the way, these say what the goals are. Each is paid once, for:
+# arriving at the take-off height (all of it at 0 cm past, none at OVER_CAP), standing still after each push of the stick, touching
+# down softly (all of it at 0 m/s, none at the PID's TOUCH_PID). A good step pays ~1.3, all are well below a crash (CRASH)
+ARRIVE_R, STOP_R, SOFT_R = 400.0, 150.0, 400.0
+
+
 # Progressive training (the user's idea, 2026-12-24): whole flights first, the snapshots come in over PROGRESS (shares of the run).
 # 20M with snapshots after whole flights made all four stages better (p24a -> p24); from step 0 they cost the take-off (p23).
 # Simpler scoring at first did not help (p25).
@@ -285,6 +291,24 @@ def points(J):
     """Reward per step: 2 = perfect, 1 = like the PID. Slower below -1, never flat down to -5: where it was flat the network
     gave up (height in p5b: climbed to 2.5 m; heading in p8: a few drones 100 deg off)."""
     return np.maximum(np.where(J > 3, -1 - 0.3 * (J - 3), 2 - J), -5)
+
+
+# What a stage's formula counts for in the reward, so that a better formula pays the same as it adds to the score (STOCK, GOAL). The
+# reward is per step and the stages last differently: until 2026-12-25 (Condor, Eagle) the same gain in score paid 4 times more in the
+# take-off than in the landing. SHARE: part of the training steps in each stage, whole flights and with SNAP snapshots (Condor-1).
+SHARE = np.array([[0.302, 0.150, 0.225, 0.233], [0.136, 0.187, 0.439, 0.179]])
+
+
+def stage_pay(snap):
+    share = SHARE[0] + (SHARE[1] - SHARE[0]) * min(snap / SNAP, 1)
+    k = 1 / (STOCK - GOAL) / share
+    return k * share.sum() / (k * share).sum()  # 1 on average: as much reward as before
+
+
+def weighted(J, k):
+    """Formula J counted k times. Perfect flight never pays more than LANDED_R (or landing slowly would pay), and a stage that
+    counts less pays less than the others for good flying (at 1, the PID's, all pay the same), or dawdling in the take-off would pay."""
+    return k * J + np.maximum(1 - k, 0)
 
 
 def pushed(s):
@@ -475,6 +499,7 @@ class PilotEnv(VecEnv):
         self.last_duty = np.zeros((n, 4))
         self.down_t = np.zeros(n)  # s since it landed: the flight ends soon after, sitting there teaches nothing
         self.s.top, self.s.over_open = np.zeros(n), np.ones(n, bool)  # take-off: highest so far, until charged (OVER_W)
+        self.stop_due, self.soft_due = np.zeros(n, bool), np.ones(n, bool)  # milestones still to be earned
 
     def _reset(self, m):
         self.s.reset(m)
@@ -492,6 +517,7 @@ class PilotEnv(VecEnv):
         if snap.any():
             snap_memory(self.s, self.c, snap, self.rng)
         self.s.top[m], self.s.over_open[m] = 0, ~snap[m]  # the take-off charge: only for those that take off
+        self.stop_due[m], self.soft_due[m] = False, True
         self.length = np.where(m, np.where(snap, self.rng.uniform(*SNAP_S, self.num_envs), EPISODE_S), getattr(self, "length", EPISODE_S))
 
     def reset(self):
@@ -518,7 +544,11 @@ class PilotEnv(VecEnv):
         x = errors(s, c, duty - self.last_duty, duty)
         self.last_duty = duty
         self.J = formula(stage, x, self.easy)
-        rew = points(self.J)
+        # rising slower than wanted near the take-off height costs as much as lower down, as in the landing (errors()): stopping
+        # 10 cm under it paid as much as arriving. Only here, not in errors(): the score is made of those
+        vz_cmd = c._e[4]
+        lag = np.where(s.phase == TAKEOFF, (TAKE_V[1] / np.maximum(vz_cmd, TAKE_V[0]) - 1) * np.maximum(vz_cmd - s.vz, 0), 0.0)
+        rew = points(weighted(self.J, stage_pay(self.snap)[stage]) + WEIGHTS[0, 0] * lag / PID_ERR[0, 0])
         if self.anchor is not None:
             rew = rew - ANCHOR_W * self.anchor_w * ((a - np.clip(nn_forward(self.anchor, self._obs), -1, 1)) ** 2).sum(1)
         # no points for being level and calm on the floor: some of p9's drones never took off. Nor for lingering under its
@@ -532,6 +562,14 @@ class PilotEnv(VecEnv):
         over = np.where(end & ~crashed, np.clip(s.top - s.take_alt, 0, EASY_OVER_CAP if self.easy else OVER_CAP), 0.0)
         rew = rew - (EASY_OVER_W if self.easy else OVER_W) * TAKE_STEPS * over / OVER_REF
         s.over_open &= ~end
+        cap = EASY_OVER_CAP if self.easy else OVER_CAP
+        rew = rew + ARRIVE_R * (end & ~crashed & (s.phase == FLYING)) * (1 - over / cap)
+        self.stop_due = (self.stop_due | pushed(s)) & (s.phase == FLYING)
+        stopped = self.stop_due & s.hold.set & ~crashed
+        self.stop_due &= ~stopped
+        down = self.soft_due & (s.phase == LANDED) & s.on_ground & ~crashed
+        self.soft_due &= ~down
+        rew = rew + STOP_R * stopped + SOFT_R * down * np.clip(1 - touch / TOUCH_PID, 0, 1)
         self.ep_ret += rew
         self.ep_len += 1
         self.down_t = np.where(s.phase == LANDED, self.down_t + DT, 0.0)
@@ -586,7 +624,8 @@ class DelayRamp(BaseCallback):
 
     def _on_step(self):
         hi = DELAY[0] + (DELAY[1] - DELAY[0]) * min(1.0, self.num_timesteps / (0.5 * self.total))
-        self.training_env.s.delay_range = (DELAY[0], int(round(hi)))
+        # more and more drones get it. Rounded (until 2026-12-25) it came for all at once at a quarter of the run: -20% reward
+        self.training_env.s.delay_range = (DELAY[0], hi if hi % 1 else int(hi))
         lo, top = HEIGHT_LAG
         self.training_env.s.lag_range = (lo, lo + (top - lo) * min(1.0, self.num_timesteps / (0.5 * self.total)))
         return True
@@ -672,6 +711,8 @@ class KeepBest(BaseCallback):
         best = self.best is None or score < self.best
         print(f"eval {self.num_timesteps / 1e6:.1f}M: crashes {crashes}/{128 * len(r)}, landed {sum(x['landed'] for x in r)}, 50 s flights {far}/{128 * EVAL_SEEDS} crashed | vs PID (1 = same, lower is better): "
               + ", ".join(f"{k} {v:.2f}" for k, v in zip(STAGES, rel)) + f" | score {score:.1f}{'  <- best, saved' if best else ''}", flush=True)
+        now = scores(dict(J=J, crashes=crashes), 128 * len(r))  # the curve to look at: always the same flights, unlike ep_rew_mean
+        print("     score (0 = stock drone, 1 = goal): " + ", ".join(f"{k} {v:.2f}" for k, v in now.items()), flush=True)
         worst = [(rel_x, STAGES[q], TERMS[k]) for q in range(4) for k in range(len(TERMS)) if WEIGHTS[q, k] > 0
                  for rel_x in [WEIGHTS[q, k] * (np.mean([x["x"][q, k] for x in r]) - np.mean([x["x"][q, k] for x in self.pid])) / PID_ERR[q, k]]]
         print("     loses most on: " + ", ".join(f"{a} {b} {v:+.2f}" for v, a, b in sorted(worst)[::-1][:3])
