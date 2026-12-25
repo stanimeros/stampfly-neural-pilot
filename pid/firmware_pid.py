@@ -5,6 +5,7 @@ the network (nn/) learns from and has to beat. Keep in step with firmware/src/fl
   FirmwarePID    height: hold, pilot's up/down, braking, floor clearance (flight_control.cpp, fw 0.9.6)
   FirmwarePID3D  the whole chain: tilt target -> angle PID -> rate PID, heading hold, mixer, duty filter, 0..0.95
   FirmwareFlight FirmwarePID3D with the firmware's own take-off and landing
+  OriginalFlight the maker's firmware before our changes, for the comparison only
 """
 import numpy as np
 
@@ -161,3 +162,38 @@ class FirmwareFlight(FirmwarePID3D):
             c.reset(off)
         stick = np.where(flying, s.stick, 0.0)
         return self.attitude(s, self.height(s, stick, s.vz_cmd, self.t0, landing))
+
+
+class OriginalFlight(FirmwareFlight):
+    """The maker's firmware (M5StampFly), as it was before our changes (docs/tuned-pid.md): the same gains, but up/down moves a
+    height target that the slow height loop follows, nothing holds the nose or the place, furniture counts as a change of
+    height, the height loops wind up on the floor, 3% more hover thrust, no thrust limits while landing. The height sensor's extra
+    lag and the missing holds: sensors(). Left out, in its favour: turns read 16% short."""
+    LATE, HOVER = 79, 1 / 0.97  # loops (0.24 s) the ToF was later, share of our hover thrust
+
+    @staticmethod
+    def sensors(s):
+        """Before the first step of sim s."""
+        s.hold.on = False
+        s.fw_alt.surface = None
+        s.tof_late[:] = s.fw_alt.late[:] = np.minimum(s.tof_late + OriginalFlight.LATE, 99)  # the sim keeps 100 loops
+
+    def __call__(self, s, flying, landing):
+        dt, z, hover = self.dt, s.z_est, hover_duty(s.vmeas) * self.HOVER
+        ramp = np.where(self.count < 1000, np.minimum(self.count / 1000, np.where(self.count < 500, hover_duty(3.8) * self.HOVER, hover)), hover)
+        self.count += 1
+        fade = np.where(landing & ~self.was_landing, hover, self.t0)
+        fade = np.where(self.prev >= z, fade * 0.9999, fade)
+        fade = np.where(z < 0.15, fade * 0.999, fade)
+        self.t0 = np.where(landing, fade, ramp)
+        self.prev, self.was_landing = z.copy(), landing
+        h, off = self.height, self.t0 < 0.1
+        for c in (self.phi, self.theta, self.pp, self.qp, self.rp, h.alt, h.zdot):
+            c.reset(off)
+        stick = np.where(flying & (np.abs(s.stick) >= 0.2), s.stick, 0.0)
+        h.alt_ref = np.clip(h.alt_ref + 0.4 * stick * dt, 0.05, 1.8)  # 0.001 a loop at 400 Hz
+        climb = np.where(landing, -0.15, h.alt.update(h.alt_ref - z, dt))
+        h.thrust_f = h.thrust_f * 0.01 / (0.01 + dt) + (self.t0 + h.zdot.update(climb - s.vz_est_n, dt)) * dt / (0.01 + dt)
+        h.thrust_f = np.where(landing, h.thrust_f, np.clip(h.thrust_f, self.t0 * 0.85, self.t0 * 1.15))
+        self.yaw_hold = np.where(s.stick_r == 0, s.yaw_m, self.yaw_hold)  # only damps the turning
+        return self.attitude(s, h.thrust_f)

@@ -13,16 +13,18 @@ phone app ──BLE──▶ drone: PID or network ──▶ 4 motors
 ## Status
 The network on the drone, **Condor-1**, was trained from zero and flies the real drone from take-off to landing.
 
-In the simulator, on 4608 flights it never saw:
+In the simulator, **0 = the stock drone, 1 = our goal**:
 
-| | PID | Condor-1 |
-|---|---|---|
-| **Score** (PID = 1, bigger is better) | 1 | **1.32** |
-| Take-off | 1 | 1.03 |
-| Holding its place | 1 | 1.18 |
-| Moving | 1 | 1.04 |
-| Landing | 1 | 1.61 |
-| Crashes | 56 | **22** |
+| | Stock drone | Our PID | Condor-1 |
+|---|---|---|---|
+| **Score** | 0 | 0.65 | **0.77** |
+| Take-off | 0 | 0.73 | 0.74 |
+| Holding its place | 0 | 0.77 | 0.82 |
+| Moving | 0 | 0.70 | 0.73 |
+| Landing | 0 | 0.22 | 0.66 |
+| Crashes | 0 | 0.81 | 0.92 |
+
+How it is measured, and all networks: [nn/README.md](nn/README.md#the-score).
 
 Whether it beats the PID on the real drone is not measured yet.
 

@@ -967,7 +967,7 @@ LONG = dict(n=128, lag=HEIGHT_LAG, seconds=50, land_at=42, randomize=True, d=0.0
 
 
 def run(ctl, n=128, seed=7, randomize=True, d=0.0, hits=False, seconds=22.0, w=None, delay=(0, 0), lag=(0, 0), land_at=None):
-    """Whole flights (take-off, sticks, landing) by the firmware PID ("pid"), a network ("nn", weights w), or the warm
+    """Whole flights (take-off, sticks, landing) by the firmware PID ("pid"), the maker's ("original"), a network ("nn", weights w), or the warm
     start's teacher ("teacher": the PID flying the network's take-off and landing, teacher_step), measured."""
     s = S.Sim3D(n, seed, randomize=randomize, hits=hits)
     s.delay_range, s.lag_range = delay, lag
@@ -982,8 +982,10 @@ def run(ctl, n=128, seed=7, randomize=True, d=0.0, hits=False, seconds=22.0, w=N
     c = Pilot(n)
     c.reset(m, s)
     cut = CUT_M
-    if ctl == "pid":
-        pid, cut = P.FirmwareFlight(n), 0.10  # the firmware's landing cuts the motors at 0.10 m
+    if ctl in ("pid", "original"):
+        pid, cut = (P.FirmwareFlight if ctl == "pid" else P.OriginalFlight)(n), 0.10  # the firmware's landing cuts the motors at 0.10 m
+        if ctl == "original":
+            pid.sensors(s)
         pid.reset(m, s)
         pid.start(s.take_alt)
     elif ctl == "teacher":
@@ -1003,8 +1005,12 @@ def run(ctl, n=128, seed=7, randomize=True, d=0.0, hits=False, seconds=22.0, w=N
         s.pilot()
         took_off = s.phase == TAKEOFF
         e2e_sticks(s, cut)  # before anything reads the sticks (the pilot model holds below Z_MIN)
+        est = s.z_est
+        if ctl == "original":
+            s.z_est = s.z  # judged on the real height: its own estimate jumps over furniture
         x = c.obs(s)        # for the PID only the error bookkeeping the metrics use
-        if ctl == "pid":
+        s.z_est = est
+        if ctl in ("pid", "original"):
             duty = pid(s, s.phase == FLYING, s.phase >= LANDING)
         elif ctl == "teacher":
             duty = teacher_step(pid, s, took_off)
@@ -1120,26 +1126,39 @@ def more_seeds(exams):
     return EXAM_SEEDS + tuple(301 + 10 * q + k for q in range(exams - 1) for k in range(3))
 
 
-def scores(p, q):
-    """Network q against the PID p, both as accept sums them: how many times smaller its error is. PID = 1, bigger is better.
-    Total: the four stages and the crashes count the same (their errors are averaged, so one great number cannot carry the rest)."""
+# The score's two ends (the user's idea, 2026-12-25), both measured. Formula per stage and share of flights that crash:
+# STOCK: the maker's firmware (rl_pilot original, 4608 flights). GOAL: the best of the PID, Condor-1, Buzzard and Eagle-2 in ideal
+# conditions (no wind or vibration, perfect sensors, average drone, no hits), rounded; about 3 cm height error, 3-4 cm from the spot, 0.25 m/s
+# onto the floor. Do not move them: scores of different networks would no longer compare
+STOCK, STOCK_CRASH = np.array([2.716, 2.749, 1.567, 1.114]), 239 / 4608
+GOAL = np.array([0.30, 0.25, 0.50, 0.30])  # and no crashes
+
+
+def scores(q, flights):
+    """0 = as the stock drone, 1 = the goal. How much of the way a pilot has come, per stage and in crashes; total: their mean."""
+    s = np.append((STOCK - q["J"]) / (STOCK - GOAL), 1 - q["crashes"] / flights / STOCK_CRASH)
+    return dict(zip((*STAGES, "crashes", "total"), np.append(s, s.mean())))
+
+
+def against_pid(p, q):
+    """How many times smaller network q's error is than the PID's: decides if it passes (the README's scores until 2026-12-25)."""
     worse = np.append(q["J"] / p["J"], max(q["crashes"], 0.5) / max(p["crashes"], 0.5))
     return dict(zip((*STAGES, "crashes", "total"), 1 / np.append(worse, worse.mean())))
 
 
 # To pass (the user's wish, 2026-12-25; until then one goal of 16 clearly worse than the PID's was enough to fail, and Buzzard failed
 # 2 of 6 exams that way): clearly better in total, no stage much worse, no more crashes, and nothing one would notice in flight.
-PASS_TOTAL, PASS_STAGE = 1.15, 0.90
+PASS_TOTAL, PASS_STAGE = 1.15, 0.90  # times smaller errors than the PID's
 NOTICE = dict(over90=10, heading=3, touch=0.7, slide=40, tilt=5, drift=15)  # units of GOALS
 
 
 def verdict(p, q, lost):
     """Why network q may not fly, empty = it passes. p, q: PID and network (GOALS, J, crashes, lost = not landed); lost: 2-minute flights not landed."""
-    s, why = scores(p, q), []
+    s, why = against_pid(p, q), []
     more = lambda a, b: a - b > 1.64 * np.sqrt(a + b)  # more than luck (95%): 384 flights each gave 17, then 36 crashes for one network
     if not s["total"] >= PASS_TOTAL:
-        why.append(f"total {s['total']:.2f}, needs {PASS_TOTAL}")
-    why += [f"{k} {s[k]:.2f}, needs {PASS_STAGE:.2f}" for k in STAGES if not s[k] >= PASS_STAGE]
+        why.append(f"errors only {s['total']:.2f} times smaller than the PID's, needs {PASS_TOTAL}")
+    why += [f"{k} {s[k]:.2f} times the PID's, needs {PASS_STAGE:.2f}" for k in STAGES if not s[k] >= PASS_STAGE]
     why += [f"{label} {q[k]:.2f} {unit}, at most {NOTICE[k]}" for k, label, unit in GOALS if k in NOTICE and not q[k] <= NOTICE[k]]
     if more(q["crashes"], p["crashes"]) or more(q["lost"], p["lost"]):
         why.append("more crashes or missed landings than the PID")
@@ -1187,11 +1206,27 @@ def accept(path, seeds=EXAM_SEEDS, n=128, stage="normal"):
             mark = "better"
         print(f"{label + ', ' + unit:30s}{p[k]:8.2f}{q[k]:9.2f}  {mark}")
     print(f"{'2-minute flights, landed':30s}{far_down['pid']:8d}{far_down['nn']:9d}  of {LONG_SEEDS * n}, height error {np.mean([r['height'] for r in far['nn']]):.1f} cm")
-    print("score, PID = 1, bigger is better: " + ", ".join(f"{k} {v:.2f}" for k, v in scores(p, q).items()))
+    for name, x in (("PID", p), ("network", q)):
+        print(f"score, 0 = stock drone, 1 = goal, {name}: " + ", ".join(f"{k} {v:.2f}" for k, v in scores(x, total).items()))
     lost = {c: LONG_SEEDS * n - v for c, v in far_down.items()}
     why = verdict(p, q, lost)
     print("FAIL, do not put it on the drone: " + "; ".join(why) if why else "PASS")
     return not why
+
+
+def original(seeds, n=128):
+    """The maker's PID on accept's exams (without the 2-minute flights): where the score's 0 comes from."""
+    f = farm.Farm()
+    jobs = [dict(n=n, seed=sd, lag=HEIGHT_LAG, seconds=27.0, land_at=14.0, **SCENARIOS[k]) for sd in seeds for k in ("randomised drones", STAGE_TESTS["normal"][1])]
+    done = f.runs([dict(ctl=c, **j) for c in ("pid", "original") for j in jobs])
+    f.close()
+    p, q = (dict(J=np.mean([r["J"] for r in rs], 0), crashes=sum(r["crashes"] for r in rs), landed=sum(r["landed"] for r in rs),
+                 **{k: float(np.nanmean([r[k] for r in rs])) for k, _, _ in GOALS}) for rs in (done[:len(jobs)], done[len(jobs):]))
+    print(f"{n * len(jobs)} flights each\n{'':30s}{'PID':>8s}{'original':>9s}\n{'crashes':30s}{p['crashes']:8d}{q['crashes']:9d}\n{'landed':30s}{p['landed']:8d}{q['landed']:9d}")
+    for k, label, unit in GOALS:
+        print(f"{label + ', ' + unit:30s}{p[k]:8.2f}{q[k]:9.2f}")
+    print("formula per stage, for STOCK: " + ", ".join(f"{v:.3f}" for v in q["J"]) + " | PID " + ", ".join(f"{v:.3f}" for v in p["J"]))
+    print("PID's score: " + ", ".join(f"{k} {v:.2f}" for k, v in scores(p, n * len(jobs)).items()))
 
 
 def export(path):
@@ -1215,8 +1250,8 @@ def export(path):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["train", "accept", "export"])
-    ap.add_argument("--policy", type=pathlib.Path, required=True)
+    ap.add_argument("cmd", choices=["train", "accept", "original", "export"])
+    ap.add_argument("--policy", type=pathlib.Path, help="not for original")
     ap.add_argument("--steps", type=float, default=4e7)
     ap.add_argument("--stage", choices=list(STAGE_D), default="normal")
     ap.add_argument("--start", type=pathlib.Path, help="train: continue from this network instead of a copy of the PID")
@@ -1226,9 +1261,13 @@ if __name__ == "__main__":
     ap.add_argument("--seed", type=int, default=0, help="train: another seed = the same recipe with other luck")
     ap.add_argument("--exams", type=int, default=6, help="accept: 768 flights each; one is too few for a close verdict")
     a = ap.parse_args()
+    if a.cmd != "original" and not a.policy:
+        ap.error("--policy is missing")
     if a.cmd == "train":
         train(a.steps, a.policy, a.stage, a.start, a.snap, a.progressive, a.seed, a.easy)
     elif a.cmd == "accept":
         raise SystemExit(0 if accept(a.policy, more_seeds(a.exams), stage=a.stage) else 1)
+    elif a.cmd == "original":
+        original(more_seeds(a.exams))
     else:
         export(a.policy)
