@@ -87,7 +87,7 @@ ANCHOR_W = 0.2            # points per unit of distance from the PID copy, times
 EPISODE_S = 18.0
 # Most training flights are snapshots (the user's idea, 2026-12-24): a few seconds from somewhere in the air, moving, tilted, often
 # far from the height to hold and with the error memory wound up, then: get there, follow the sticks or land. Whole flights
-# land at 5-10 s, so p20 met such moments too rarely: on 2-minute flights some stayed 1-2 m above their height with thrust barely cut.
+# land at 5-10 s, so Albatross met such moments too rarely: on 2-minute flights some stayed 1-2 m above their height with thrust barely cut.
 SNAP, SNAP_S, SNAP_LAND, SNAP_OFF = 2 / 3, (4.0, 10.0), 0.25, 1.2  # share, s, share told to land, m from the height to hold
 DOWN_S = 1.0  # in training a flight ends this long after landing
 TAKE_ALT = (0.5, 0.8)
@@ -221,7 +221,7 @@ PID_ERR = np.array([  # the PID's average error per stage (pid_errors()), nose: 
 WEIGHTS = np.array([  # climb height place slip tilt nose wobble motors power
     [0.40, 0.00, 0.00, 0.25, 0.00, 0.10, 0.15, 0.07, 0.03],   # take-off: rise at the wanted speed, straight up, calmly
     [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.02, 0.03],   # hold: stay at the height and on the spot
-    [0.13, 0.05, 0.00, 0.37, 0.25, 0.10, 0.05, 0.02, 0.03],   # move: do what the buttons ask, then stop soon (p20: tilt 0.3 deg worse)
+    [0.13, 0.05, 0.00, 0.37, 0.25, 0.10, 0.05, 0.02, 0.03],   # move: do what the buttons ask, then stop soon (Albatross: tilt 0.3 deg worse)
     [0.30, 0.00, 0.00, 0.15, 0.00, 0.10, 0.10, 0.07, 0.03]])  # landing: sink at the wanted speed, straight down; plus the touchdown:
 # speed onto the floor / the PID's, squared (0.3 m/s costs little, a fall a lot), charged once for the whole landing. Linear, a
 # fall paid: it reached the floor and its points sooner
@@ -230,7 +230,7 @@ TOUCH_W, TOUCH_PID, LAND_STEPS = 0.25, 0.58, 2700  # TOUCH_PID 0.93 until 2026-1
 # Without it p13 went 6.8 cm past (PID 1.3) and its take-off formula still read "better": a second of height error is a
 # small part of a flight. Per OVER_REF past, OVER_W x a take-off's steps (~2 s); straight from 0, capped at OVER_CAP so it
 # stays below a crash (5 cm: 396 points, the cap 792; until p16 0.4: 3.7 cm past, PID 1.3).
-# p22: 0.9 and capped at 6.5 cm (0.6 and 10 until p21: worst 10% 5.4 cm, PID 3.8); the cap keeps it below a crash (772 points)
+# Buzzard: 0.9 and capped at 6.5 cm (0.6 and 10 until p21: worst 10% 5.4 cm, PID 3.8); the cap keeps it below a crash (772 points)
 OVER_W, OVER_REF, OVER_CAP, TAKE_STEPS = 0.9, 0.05, 0.065, 660
 TAKE_MAX_S = 7.0  # s from the motors starting: a take-off takes 3-6 (0.8 m, slowing down near it, spin-up included)
 
@@ -239,7 +239,7 @@ TAKE_MAX_S = 7.0  # s from the motors starting: a take-off takes 3-6 (0.8 m, slo
 # 20M with snapshots after whole flights made all four stages better (p24a -> p24); from step 0 they cost the take-off (p23).
 # Simpler scoring at first did not help (p25).
 PROGRESS = 0.5, 0.6
-# Two phases (the user's idea, 2026-12-24), the way p20 -> p22 went, still the best: first --easy (whole flights, a battery that hardly
+# Two phases (the user's idea, 2026-12-24), the way Albatross -> Buzzard went, still the best: first --easy (whole flights, a battery that hardly
 # tires and never makes it land, simpler scoring: less weight on tilt and on going past the take-off height, none on power),
 # then --start from it with the snapshots, the real battery and the full scoring. Networks are always compared on the real one.
 EASY = np.array([  # climb height place slip tilt nose wobble motors power
@@ -247,8 +247,8 @@ EASY = np.array([  # climb height place slip tilt nose wobble motors power
     [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.05, 0.00],
     [0.15, 0.05, 0.00, 0.45, 0.15, 0.10, 0.05, 0.05, 0.00],
     [0.30, 0.00, 0.00, 0.15, 0.00, 0.10, 0.10, 0.10, 0.00]])
-# The take-off charge grows up to 10 cm here, as p20's did. With 6.5 cm from the start (p23-p27) nothing was gained by going 9 cm past
-# rather than 15: 10-11% of p26's and p27's take-offs ended there, 2% of p22's (the PID's copy starts with 16%).
+# The take-off charge grows up to 10 cm here, as Albatross's did. With 6.5 cm from the start (p23-Dove) nothing was gained by going 9 cm past
+# rather than 15: 10-11% of Condor's and Dove's take-offs ended there, 2% of Buzzard's (the PID's copy starts with 16%).
 EASY_OVER_W, EASY_OVER_CAP, EASY_DRAIN = 0.6, 0.10, 0.0006  # -, m, V/s
 
 
@@ -634,7 +634,7 @@ def pid_errors():
     return np.mean([r["x"] for r in rs], 0), float(np.mean([r["touch"] for r in rs]))
 
 
-# KeepBest: what a crash in 256 flights costs against 0.1 of a formula (= 1). It was 1 until p27: 2-3 unlucky crashes hid better flying
+# KeepBest: what a crash in 256 flights costs against 0.1 of a formula (= 1). It was 1 until Dove: 2-3 unlucky crashes hid better flying
 # (its second phase kept the network of 2M steps, the one of 20M was better in all four stages).
 CRASH_COST = 0.3
 
@@ -1113,7 +1113,7 @@ GOALS = (("over", "take-off, past its height", "cm"), ("dip", "take-off, sinking
 LONG_SEEDS = 12  # accept's 2-minute flights: 128 each
 
 
-EXAM_SEEDS = (101, 102, 103)  # accept's flights; --exams adds more, as p22-p28 were compared: 6 exams = 4608 flights
+EXAM_SEEDS = (101, 102, 103)  # accept's flights; --exams adds more, as Buzzard-Eagle were compared: 6 exams = 4608 flights
 
 
 def more_seeds(exams):
@@ -1127,7 +1127,7 @@ def scores(p, q):
     return dict(zip((*STAGES, "crashes", "total"), 1 / np.append(worse, worse.mean())))
 
 
-# To pass (the user's wish, 2026-12-25; until then one goal of 16 clearly worse than the PID's was enough to fail, and p22 failed
+# To pass (the user's wish, 2026-12-25; until then one goal of 16 clearly worse than the PID's was enough to fail, and Buzzard failed
 # 2 of 6 exams that way): clearly better in total, no stage much worse, no more crashes, and nothing one would notice in flight.
 PASS_TOTAL, PASS_STAGE = 1.15, 0.90
 NOTICE = dict(over90=10, heading=3, touch=0.7, slide=40, tilt=5, drift=15)  # units of GOALS

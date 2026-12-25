@@ -25,41 +25,45 @@ The PID stays on board: it is what the network is measured against, and it takes
    obstacles, come back and land.
 
 ### Status (2026-12-25)
-- **Firmware 0.11.14** carries network p27, trained from zero (not flown for real yet). The PID is on at power-on; the app's PID / Network
-  switch changes it while parked. 0.11.13 carried p22, which flew once for real (52 s, take-off to landing, the safety net never
+- **Firmware 0.11.14** carries network Dove, trained from zero (not flown for real yet). The PID is on at power-on; the app's PID / Network
+  switch changes it while parked. 0.11.13 carried Buzzard, which flew once for real (52 s, take-off to landing, the safety net never
   stepped in): too little to say it beats the PID on the real drone.
-- **In the simulator p22 flies better than the PID** on most counts (table below). The app's Test button flies a test flight by
+- **In the simulator Buzzard flies better than the PID** on most counts (table below). The app's Test button flies a test flight by
   itself (hop, thrust / tilt / turn steps, roll and pitch swings, landing), which the simulator is fitted on: step responses
   correlate 0.90-0.99 with the real ones on full batteries.
-- **p22 has not been reproduced yet.** Its weights are in `nn_pilot_weights.h` of commit `e187405`, but it was trained in two runs with older
-  code (60M steps with commit `e26710b`, then 20M with about `dc8a358`), never repeated.
-- **Three networks trained from zero on the corrected simulator (p26, p27, p28) also fly better than the PID there**; none has flown for real yet.
-  They crash less (22, 27 and 38 against 56 in 4608 flights), hold their place better and land softer. Where each is still weaker:
-  - p26 and p27 go further past the take-off height (worst 10% of flights 7 cm, PID 3 cm);
-  - p28, the current recipe ([nn/README.md](nn/README.md)), no longer does (3.6 cm), but its nose is 1.9 deg off (PID 0.4) and it slides
-    a little more at take-off (31 against 28 cm). One run so far; a second with another seed is under way.
+- **Buzzard has not been reproduced yet.** Its weights are in `nn_pilot_weights.h` of commit `e187405`, but it was trained in two runs with older
+  code (60M steps with commit `e26710b`, then 20M with about `dc8a358`), never repeated. **Condor and Eagle can be trained again with one
+  command**, `nn/train.sh condor 1` ([nn/README.md](nn/README.md)).
+- **Three recipes trained from zero on the corrected simulator (Condor, Dove, Eagle) also fly better than the PID there**; none has flown for real yet.
+  They crash less (22 to 38 against 56 in 4608 flights), hold their place better and land softer. Where each is still weaker:
+  - Condor and Dove go further past the take-off height (worst 10% of flights 7 cm, PID 3 cm);
+  - Eagle-1 no longer does (3.6 cm), but its nose is 1.9 deg off (PID 0.4) and it slides a little more at take-off (31 against 28 cm);
+    seed 2 has neither problem, but goes 5 cm past the height. The seed alone moved the total from 1.19 to 1.29.
+
+Networks have bird names in alphabetical order, oldest first; the number is the seed (names and old numbers: [nn/README.md](nn/README.md)).
 
 **Score, PID = 1, bigger is better** (`accept --exams 6`, the same 4608 unseen flights for each):
 
 | | take-off | hold | move | landing | crashes | **total** |
 |---|---|---|---|---|---|---|
 | PID | 1 | 1 | 1 | 1 | 1 | **1** |
-| p26 | 1.03 | 1.18 | 1.04 | 1.61 | 2.55 | **1.32** |
-| p22 | 1.27 | 1.23 | 1.04 | 1.61 | 1.56 | **1.31** |
-| p27 (on the drone) | 0.99 | 1.07 | 0.95 | 1.45 | 2.07 | **1.20** |
-| p28, seed 1 | 1.23 | 1.15 | 0.97 | 1.25 | 1.47 | **1.19** |
+| Condor-1 | 1.03 | 1.18 | 1.04 | 1.61 | 2.55 | **1.32** |
+| Buzzard | 1.27 | 1.23 | 1.04 | 1.61 | 1.47 | **1.30** |
+| Eagle-2 | 1.15 | 1.18 | 1.02 | 1.52 | 1.93 | **1.29** |
+| Dove (on the drone) | 0.99 | 1.07 | 0.95 | 1.45 | 2.07 | **1.20** |
+| Eagle-1 | 1.23 | 1.15 | 0.97 | 1.25 | 1.47 | **1.19** |
 
 Each number is how many times smaller the network's error is than the PID's; the five count the same in the total. A few hundredths
 apart is luck. A network passes `accept` with a total of at least 1.15, no stage under 0.90, no more crashes than the PID, and nothing
-one would notice in flight (such as 10 cm past the take-off height in the worst 10%, or the nose 3 deg off). All four pass; new
+one would notice in flight (such as 10 cm past the take-off height in the worst 10%, or the nose 3 deg off). All five pass; new
 networks aim for 1.30 or more. This rule
-is from 2026-12-25, set after seeing these four; the one before failed a network for a single goal clearly worse than the PID's.
+is from 2026-12-25, set after seeing the first four; the one before failed a network for a single goal clearly worse than the PID's.
 
-p22 in detail:
+Buzzard in detail:
 
-| Simulated flights, lower is better | PID | p22 |
+| Simulated flights, lower is better | PID | Buzzard |
 |---|---|---|
-| crashes in 4608 flights | 56 | **36** |
+| crashes in 4608 flights | 56 | **38** |
 | take-off, sinks back after it | 4.6 cm | **0.1 cm** |
 | take-off, slides sideways | 28 cm | **26 cm** |
 | take-off, past its height | 1.0 cm | 0.9 cm |
@@ -74,7 +78,7 @@ p22 in detail:
 
 Mean over the same 4608 flights, on the corrected simulator.
 
-- **Next**: equal real flights, PID against network; the nose direction and tilt of the p28 recipe; the new edge check
+- **Next**: equal real flights, PID against network; the nose direction and tilt of the Eagle recipe; the new edge check
   (`sim/firmware_surface.py`: did the drone climb, or did the furniture below end?) into the firmware.
 
 ## What we changed over the original firmware
