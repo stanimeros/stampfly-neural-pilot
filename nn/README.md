@@ -32,14 +32,14 @@ the exams (`accept.txt`), the training log (`train.log`) and the exact packages 
 
 | Recipe | Trained on commit | What it does | Scores so far (PID = 1) |
 |---|---|---|---|
-| `condor` | `e8b4aca` | 50M steps: whole flights first, from 25M on also flights that start in the air | seed 1: 1.32 |
-| `eagle` | `63bc627` | 60M easy steps (whole flights, a battery that hardly drops, simpler scoring), then 20M with everything real | seed 1: 1.19, seed 2: 1.29 |
+| `condor` | `e8b4aca` | 50M steps: whole flights first, from 25M on also flights that start in the air | seeds 1, 2, 3: 1.32, 1.19, 1.10 |
+| `eagle` | `63bc627` | 60M easy steps (whole flights, a battery that hardly drops, simpler scoring), then 20M with everything real | seeds 1, 2: 1.19, 1.29 |
 
 - **The script trains on the recipe's own commit**, not on the code as it is today, so later changes cannot alter a recipe. The exams do
   run on today's code: one rule for all networks. All settings are in `nn/rl_pilot.py` of that commit.
-- **The same commit, seed and machine repeat a run**: Condor seed 2, started twice, gave the same numbers digit for digit at every check
-  compared (up to 4M of 50M steps). Another machine, GPU or PyTorch version may round differently and end in a different network; not tested.
-- **Another seed is another network**: Eagle gave 1.19 and 1.29. To get a good one, train a few seeds, keep the best, and examine that one
+- **The same commit, seed and machine repeat a run**: Condor seed 2, started twice, gave the same numbers digit for digit at all 10 checks
+  of the first, unfinished run (18M of 50M steps). Another machine, GPU or PyTorch version may round differently and end in a different network; not tested.
+- **Another seed is another network**, 0.1-0.2 better or worse with the same recipe; which recipe is better cannot be told from 2-3 seeds. To get a good one, train a few seeds, keep the best, and examine that one
   again on more flights (`accept --exams 12`), since the best of several is partly luck.
 - These runs were made on Linux with an RTX 3090; its exact packages are in `requirements-cuda.txt` (install command inside).
 

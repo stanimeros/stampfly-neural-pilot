@@ -35,10 +35,12 @@ The PID stays on board: it is what the network is measured against, and it takes
   code (60M steps with commit `e26710b`, then 20M with about `dc8a358`), never repeated. **Condor and Eagle can be trained again with one
   command**, `nn/train.sh condor 1` ([nn/README.md](nn/README.md)).
 - **Three recipes trained from zero on the corrected simulator (Condor, Dove, Eagle) also fly better than the PID there**; none has flown for real yet.
-  They crash less (22 to 38 against 56 in 4608 flights), hold their place better and land softer. Where each is still weaker:
-  - Condor and Dove go further past the take-off height (worst 10% of flights 7 cm, PID 3 cm);
+  **No recipe gives 1.30 every time**: the seed (the luck of the run) moves the total by 0.1-0.2. Condor gave 1.32, 1.19 and 1.10, Eagle 1.19 and 1.29.
+  They crash less (22 to 49 against 56 in 4608 flights), hold their place better and land softer. Where each is still weaker:
+  - Condor and Dove go further past the take-off height (worst 10% of flights 5-9 cm, PID 3 cm); Condor-2 and -3 also point the nose
+    1.3 deg off (PID 0.4);
   - Eagle-1 no longer does (3.6 cm), but its nose is 1.9 deg off (PID 0.4) and it slides a little more at take-off (31 against 28 cm);
-    seed 2 has neither problem, but goes 5 cm past the height. The seed alone moved the total from 1.19 to 1.29.
+    Eagle-2 has neither problem, but goes 5 cm past the height.
 
 Networks have bird names in alphabetical order, oldest first; the number is the seed (names and old numbers: [nn/README.md](nn/README.md)).
 
@@ -52,10 +54,12 @@ Networks have bird names in alphabetical order, oldest first; the number is the 
 | Eagle-2 | 1.15 | 1.18 | 1.02 | 1.52 | 1.93 | **1.29** |
 | Dove (on the drone) | 0.99 | 1.07 | 0.95 | 1.45 | 2.07 | **1.20** |
 | Eagle-1 | 1.23 | 1.15 | 0.97 | 1.25 | 1.47 | **1.19** |
+| Condor-2 | 1.09 | 1.09 | 0.95 | 1.44 | 1.56 | **1.19** |
+| Condor-3 (fails) | 1.00 | 1.02 | 0.98 | 1.49 | 1.14 | **1.10** |
 
 Each number is how many times smaller the network's error is than the PID's; the five count the same in the total. A few hundredths
 apart is luck. A network passes `accept` with a total of at least 1.15, no stage under 0.90, no more crashes than the PID, and nothing
-one would notice in flight (such as 10 cm past the take-off height in the worst 10%, or the nose 3 deg off). All five pass; new
+one would notice in flight (such as 10 cm past the take-off height in the worst 10%, or the nose 3 deg off). All but Condor-3 pass; new
 networks aim for 1.30 or more. This rule
 is from 2026-12-25, set after seeing the first four; the one before failed a network for a single goal clearly worse than the PID's.
 
