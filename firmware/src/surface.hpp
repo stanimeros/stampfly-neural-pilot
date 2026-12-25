@@ -50,7 +50,14 @@ class Surface {
         const bool slid  = !deep && ready && follow == 0 && fabsf(jump) <= EDGE && fabsf(s3) > EDGE3 && (jump > 0) == (s3 > 0) && jump != 0 && air > SETTLE + 3;
         const bool sharp = deep || slid || (ready && follow == 0 && (fabsf(jump) > EDGE || lost)) || fabsf(jump) > TOO_FAR;
         const bool on    = follow > 0;
-        off -= slid ? s3 : (sharp || on ? jump : 0.0f);
+        // The edge began a reading or two before the catch (0.10 m, just not an edge, then 0.18: v11 flight 13): that part went
+        // into height and speed as a climb, so it is taken back
+        const bool step = sharp && !slid && !deep && !lost && !on;
+        const bool part = step && fabsf(past[0]) > PART && (past[0] > 0) == (jump > 0);
+        const bool more = part && fabsf(past[1]) > PART && (past[1] > 0) == (jump > 0);
+        const float back = slid ? pushed[0] + pushed[1] : (part ? pushed[0] : 0.0f) + (more ? pushed[1] : 0.0f);
+        const float all  = jump + (part ? past[0] + pushed[0] * T : 0.0f) + (more ? past[1] + pushed[1] * 2 * T : 0.0f);
+        off -= slid ? s3 : (sharp || on ? all : 0.0f);
         if (deep || off < floor) off = floor;  // nothing is lower than the floor
         follow = sharp ? FOLLOW : (on ? follow - 1 : follow);
         const float pred = h + moved, seen = raw + off;
@@ -58,7 +65,7 @@ class Surface {
         const float e    = edge ? 0.0f : clip(seen - pred, 0.2f);
         h                = edge ? seen : pred + KH * e;
         const float fix  = air > 0 ? e : 0.0f;
-        v                = v1 - (slid ? pushed[0] + pushed[1] : 0.0f) + KV * fix;
+        v                = v1 - back + KV * fix;
         b                = clip(b - KB * fix, BIAS_MAX);
         past[1] = past[0], pushed[1] = pushed[0];
         past[0] = edge ? 0.0f : jump, pushed[0] = KV * e;
@@ -72,7 +79,7 @@ class Surface {
    private:
     static constexpr int RING = 40, LATE = 30;  // loops (~330 Hz): the ToF is 0.09 s late against the unfiltered accelerometer
     static constexpr int FOLLOW = 3, SETTLE = 12;
-    static constexpr float EDGE = 0.10f, EDGE3 = 0.16f, NEAR = 0.15f, GAP = 0.45f, KH = 0.6f, KV = 5.0f, KB = 1.0f, BIAS_MAX = 1.5f, TOO_FAR = 0.25f, MOST = 2.5f;
+    static constexpr float EDGE = 0.10f, EDGE3 = 0.16f, PART = 0.04f, NEAR = 0.15f, GAP = 0.45f, KH = 0.6f, KV = 5.0f, KB = 1.0f, BIAS_MAX = 1.5f, TOO_FAR = 0.25f, MOST = 2.5f;
     static constexpr int FAR_N = 3;
     static float clip(float x, float m) { return x > m ? m : (x < -m ? -m : x); }
     float floor = 0;  // the lowest `off` can be: 0 = the floor it took off from

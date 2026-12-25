@@ -25,10 +25,11 @@ The PID stays on board: it is what the network is measured against, and it takes
    obstacles, come back and land.
 
 ### Status (2026-12-25)
-- **Firmware 0.11.17** carries network Condor-1, trained from zero. It has flown three times for real, over a bed too. On the first and the
-  last (about 25 s each, take-off to landing) the safety net never stepped in; on the second one false laser reading of 5 m made it land (fixed).
-- **New edge check** (`firmware/src/surface.hpp`: did the drone climb, or did the furniture below begin or end?): flying onto the bed the height now
-  stays; coming off it the drone still dips ~0.35 m and its height is ~0.14 m wrong afterwards. The PID is on at power-on; the app's PID / Network
+- **Firmware 0.11.18** carries network Condor-1, trained from zero. It has flown four times for real, over a bed too; on the last two (about
+  25-30 s, take-off to landing) the safety net never stepped in.
+- **New edge check** (`firmware/src/surface.hpp`: did the drone climb, or did the furniture below begin or end?): on the last flight it kept its
+  height onto the bed and off it, 1-3 cm off afterwards. Still open: it can hop at 6-10 cm for a second before the motors stop.
+- The PID is on at power-on; the app's PID / Network
   switch changes it while parked. 0.11.13 carried Buzzard, which flew once for real (52 s, take-off to landing, the safety net never
   stepped in): too little to say it beats the PID on the real drone.
 - **In the simulator Buzzard flies better than the PID** on most counts (table below). The app's test flight (⋮ menu) flies by
@@ -85,9 +86,8 @@ Buzzard in detail:
 
 Mean over the same 4608 flights, on the corrected simulator.
 
-- **Next**: equal real flights, PID against network; the dip when it leaves furniture;
-  better networks
-  from the Condor recipe.
+- **Next**: equal real flights, PID against network; better networks from the
+  Condor recipe.
 
 ## What we changed over the original firmware
 Original: **https://github.com/m5stack/M5StampFly**. The PID and all its gains are the original ones.

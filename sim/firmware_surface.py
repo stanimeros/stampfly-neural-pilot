@@ -16,6 +16,7 @@ LATE_S = 0.09               # s: age of a ToF reading against the accelerometer'
 # window, for sloping edges, cannot work: over 0.25 s the same flights are up to 0.19 off, over 0.4 s 0.3, and it ran away on
 # flight 8. So a slope under ~2 m/s of reading is followed like the floor's.
 EDGE = 0.10
+PART = 0.04                 # the same way in the readings just before an edge: its beginning, not a climb
 EDGE3 = 0.16               # the same over three readings (~0.15 s): an edge the reading slides over (cushion)
 FOLLOW = 3                  # readings after a catch flown on the accelerometer alone: the rest of the edge
 NEAR = 0.15                 # m: closer than this ground effect and touchdown, no checks
@@ -84,7 +85,14 @@ class Surface:
         sharp = ready & (self.follow == 0) & ((np.abs(jump) > EDGE) | long)
         on = good & (self.follow > 0)
         sharp = sharp | slid | deep | (good & (np.abs(jump) > TOO_FAR))
-        self.off = self.off - np.where(slid, s3, np.where(sharp | on, jump, 0))
+        # the edge began a reading or two before the catch (0.10 m, just not an edge, then 0.18: v11 flight 13): that part went
+        # into height and speed as a climb, so it is taken back
+        step = sharp & ~slid & ~deep & ~long & ~on
+        part = step & (np.abs(self.past[0]) > PART) & (np.sign(self.past[0]) == np.sign(jump))
+        more = part & (np.abs(self.past[1]) > PART) & (np.sign(self.past[1]) == np.sign(jump))
+        back = np.where(slid, self.pushed[0] + self.pushed[1], part * self.pushed[0] + more * self.pushed[1])
+        whole = jump + part * (self.past[0] + self.pushed[0] * self.T) + more * (self.past[1] + self.pushed[1] * 2 * self.T)
+        self.off = self.off - np.where(slid, s3, np.where(sharp | on, whole, 0))
         if self.lowest:
             self.off = np.where(deep, self.floor, np.maximum(self.off, self.floor))
         self.follow = np.where(sharp, FOLLOW, np.where(on, self.follow - 1, self.follow))
@@ -92,7 +100,6 @@ class Surface:
         pred, seen = self.h + moved, raw + self.off
         e = np.where(sharp | on, 0.0, np.clip(seen - pred, -0.2, 0.2))
         self.h = np.where(good, np.where(sharp | on, seen, pred + KH * e), self.h)
-        back = np.where(slid, self.pushed[0] + self.pushed[1], 0.0)  # the speed as it was before the slide
         self.v = np.where(good, v1 - back + KV * e * (self.air > 0), self.v)
         self.b = np.where(good, np.clip(self.b - KB * e * (self.air > 0), -BIAS_MAX, BIAS_MAX), self.b)
         quiet = ~(sharp | on)

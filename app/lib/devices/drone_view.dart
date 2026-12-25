@@ -211,9 +211,8 @@ class _DroneViewState extends State<DroneView> {
   }
 
   /// Speed over the floor from the floor sensor (fw 0.9.9+), arrows as seen from behind the drone.
+  /// Floor 0 = it sees nothing (too dark, too plain, too close): no speed then, and no position hold.
   Widget _moving(double vx, double vy, double quality, bool holding) {
-    // Too dark, too plain or too close to the floor: no speed, no position hold
-    if (quality == 0) return const Readout(label: 'Moving', value: '—');
     final forward = '${vx < 0 ? '↓' : '↑'}${vx.abs().toStringAsFixed(2)}';
     final side = '${vy < 0 ? '←' : '→'}${vy.abs().toStringAsFixed(2)}';
     return Readout(
