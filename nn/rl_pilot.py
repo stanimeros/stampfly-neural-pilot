@@ -183,9 +183,10 @@ def e2e_sticks(s, cut=CUT_M):
 N_PRIV = 42
 
 
-def truth(s, c):
-    """What only the critic sees: the real state and this drone's quirks. Not available on the drone, not exported."""
-    ph = s.phase
+def truth(s, c, cap=None):
+    """What only the critic sees: the real state and this drone's quirks. Not available on the drone, not exported.
+    cap: where the take-off charge stops growing."""
+    ph, cap = s.phase, cap or OVER_CAP
     return np.clip(np.concatenate([np.stack([
         s.z, s.vz / 0.5, (c.z_hold - s.z) / 0.3, s.roll / 0.2, s.pitch / 0.2, s.p / 3, s.q / 3, s.r / 3, s.u, s.v,
         s.air, (s.u_h - 1) * 10, (s.ex - 1.0) * 4, (s.tof_late - S.TOF_LATE) / 15, s.k_flap / S.K_FLAP - 1, s.delay / 5, s.bias_p / 3, s.bias_q / 3,
@@ -197,7 +198,7 @@ def truth(s, c):
         # the take-off charge (OVER_W) as it stands: still to come, and how far past its height so far. Without these the
         # charge hung on things it could not see (p14 and p15 critics: 63-129 points too hopeful at the peak)
         getattr(s, "over_open", np.zeros(s.n)) * 1.0,
-        np.where(getattr(s, "over_open", np.zeros(s.n, bool)), np.clip(getattr(s, "top", s.z) - s.take_alt, 0, OVER_CAP), 0.0) / OVER_CAP,
+        np.where(getattr(s, "over_open", np.zeros(s.n, bool)), np.clip(getattr(s, "top", s.z) - s.take_alt, 0, cap), 0.0) / cap,
         # furniture it would crash into: there or not, and how far above it
         (s.surf_hit > 0) * 1.0, np.where(s.surf_hit > 0, s.z - s.surf_hit, 1.0)], 1),
         (s.k_mot - 1) * 5, np.eye(4)[ph]], 1), -5, 5).astype(np.float32)
@@ -246,7 +247,9 @@ EASY = np.array([  # climb height place slip tilt nose wobble motors power
     [0.10, 0.30, 0.25, 0.10, 0.00, 0.10, 0.10, 0.05, 0.00],
     [0.15, 0.05, 0.00, 0.45, 0.15, 0.10, 0.05, 0.05, 0.00],
     [0.30, 0.00, 0.00, 0.15, 0.00, 0.10, 0.10, 0.10, 0.00]])
-EASY_OVER_W, EASY_DRAIN = 0.6, 0.0006  # V/s
+# The take-off charge grows up to 10 cm here, as p20's did. With 6.5 cm from the start (p23-p27) nothing was gained by going 9 cm past
+# rather than 15: 10-11% of p26's and p27's take-offs ended there, 2% of p22's (the PID's copy starts with 16%).
+EASY_OVER_W, EASY_OVER_CAP, EASY_DRAIN = 0.6, 0.10, 0.0006  # -, m, V/s
 
 
 def stage_of(s, c):
@@ -494,7 +497,7 @@ class PilotEnv(VecEnv):
     def reset(self):
         self._reset(np.ones(self.num_envs, bool))
         self._obs = self.c.obs(self.s)
-        return np.concatenate([self._obs, truth(self.s, self.c)], 1)
+        return np.concatenate([self._obs, truth(self.s, self.c, EASY_OVER_CAP if self.easy else None)], 1)
 
     def step_async(self, actions):
         self._a = actions
@@ -526,7 +529,7 @@ class PilotEnv(VecEnv):
         first = (s.phase == TAKEOFF) | ((s.phase == FLYING) & (s.stick == 0) & (s.surf == 0))
         s.top = np.where(s.over_open, np.maximum(s.top, s.z), s.top)
         end = s.over_open & (~first | ((s.phase == FLYING) & (s.vz < 0)) | crashed)
-        over = np.where(end & ~crashed, np.clip(s.top - s.take_alt, 0, OVER_CAP), 0.0)
+        over = np.where(end & ~crashed, np.clip(s.top - s.take_alt, 0, EASY_OVER_CAP if self.easy else OVER_CAP), 0.0)
         rew = rew - (EASY_OVER_W if self.easy else OVER_W) * TAKE_STEPS * over / OVER_REF
         s.over_open &= ~end
         self.ep_ret += rew
@@ -534,7 +537,7 @@ class PilotEnv(VecEnv):
         self.down_t = np.where(s.phase == LANDED, self.down_t + DT, 0.0)
         done = crashed | (s.t >= self.limit) | (self.down_t > DOWN_S)
         infos = [{} for _ in range(self.num_envs)]
-        full = np.concatenate([obs, truth(s, c)], 1)
+        full = np.concatenate([obs, truth(s, c, EASY_OVER_CAP if self.easy else None)], 1)
         if done.any():
             for i in np.flatnonzero(done):
                 infos[i] = {"terminal_observation": full[i].copy(), "TimeLimit.truncated": not crashed[i],
@@ -551,7 +554,7 @@ class PilotEnv(VecEnv):
             obs[done] = c.obs(s)[done]
             for k, v in keep.items():
                 getattr(c, k)[~done] = v[~done]
-            full[done] = np.concatenate([obs, truth(s, c)], 1)[done]
+            full[done] = np.concatenate([obs, truth(s, c, EASY_OVER_CAP if self.easy else None)], 1)[done]
         self._obs = obs
         return full, (rew * REW_SCALE).astype(np.float32), done, infos
 
@@ -631,6 +634,11 @@ def pid_errors():
     return np.mean([r["x"] for r in rs], 0), float(np.mean([r["touch"] for r in rs]))
 
 
+# KeepBest: what a crash in 256 flights costs against 0.1 of a formula (= 1). It was 1 until p27: 2-3 unlucky crashes hid better flying
+# (its second phase kept the network of 2M steps, the one of 20M was better in all four stages).
+CRASH_COST = 0.3
+
+
 class KeepBest(BaseCallback):
     """Every `every` steps: fly the stage's scenarios in the sim and save the network if it is the best so far.
     PPO can get worse with more training (h4L collapsed after 8M steps), so the end of a run is not the result."""
@@ -660,7 +668,7 @@ class KeepBest(BaseCallback):
             self.pid = self.pid[EVAL_SEEDS:]
         J, P = np.mean([x["J"] for x in r], 0), np.mean([x["J"] for x in self.pid], 0)
         rel = J / P  # per stage, 1 = as good as the PID on the same flights
-        score = (crashes + far + 0.5 * missed) / EVAL_SEEDS + 10 * float(np.mean(np.minimum(np.nan_to_num(rel, nan=3.0), 3.0)))  # lower is better
+        score = CRASH_COST * (crashes + far + 0.5 * missed) / EVAL_SEEDS + 10 * float(np.mean(np.minimum(np.nan_to_num(rel, nan=3.0), 3.0)))  # lower is better
         best = self.best is None or score < self.best
         print(f"eval {self.num_timesteps / 1e6:.1f}M: crashes {crashes}/{128 * len(r)}, landed {sum(x['landed'] for x in r)}, 50 s flights {far}/{128 * EVAL_SEEDS} crashed | vs PID (1 = same, lower is better): "
               + ", ".join(f"{k} {v:.2f}" for k, v in zip(STAGES, rel)) + f" | score {score:.1f}{'  <- best, saved' if best else ''}", flush=True)
@@ -929,6 +937,7 @@ def train(steps, path, stage="normal", start=None, snap=SNAP, progressive=False,
     t1 = time.time()
     model.learn(int(steps), callback=[FromPid(steps), Curriculum(steps, stage), DelayRamp(1 if start else steps), kb]
                 + ([Progressive(steps, snap)] if progressive else []))
+    model.save(path.with_name(path.stem + "_last.zip"))
     print(f"best saved as {path}; {model.num_timesteps / 1e6:.1f}M steps in {time.time() - t1:.0f} s, "
           f"{model.num_timesteps / (time.time() - t1) / 1e3:.0f}k steps/s with the checks", flush=True)
     f.close()

@@ -24,15 +24,43 @@ The PID stays on board: it is what the network is measured against, and it takes
 4. **Do a task by itself.** For example map a room: fly a route, turn to measure the walls with the front sensor, avoid
    obstacles, come back and land.
 
-### Status (2026-12-24)
-- **Firmware 0.11.13** carries network p22, the first to pass `accept` on the aligned simulator; it flew 52 s from take-off to landing on 2026-12-24. The PID is on at
-  power-on, the app's PID / Network switch changes it while parked. The app's Test button flies a test flight by itself (hop, thrust / tilt / turn steps, roll and
-  pitch swings, landing), recorded at 100 Hz. Position hold works; network p13 (fw 0.11.0) flew but its height was jumpy.
-- **Simulator aligned with the v11 test flights**: it runs the firmware's own height and attitude estimators (ported line by
-  line), and its numbers are fitted on the steps and swings replayed through the simulated PID: step responses correlate
-  0.90-0.99 with the real ones on full batteries, the swings reach the same tilt.
-- **Next**: the new edge check (`sim/firmware_surface.py`: did the drone climb, or did the furniture below end?) into the firmware;
-  a network trained from zero on the corrected simulator, the same recipe with three seeds.
+### Status (2026-12-25)
+- **Firmware 0.11.13** carries network p22. The PID is on at power-on; the app's PID / Network switch changes it while parked.
+  p22 has flown once for real (52 s, take-off to landing, the safety net never stepped in): too little to say it beats the PID
+  on the real drone.
+- **In the simulator p22 flies better than the PID** on most counts (table below). The app's Test button flies a test flight by
+  itself (hop, thrust / tilt / turn steps, roll and pitch swings, landing), which the simulator is fitted on: step responses
+  correlate 0.90-0.99 with the real ones on full batteries.
+- **p22 has not been reproduced yet.** Its weights are in `firmware/src/nn_pilot_weights.h`, but it was trained in two runs with older
+  code (60M steps with commit `e26710b`, then 20M with about `dc8a358`), never repeated.
+- **Three networks trained from zero on the corrected simulator (p26, p27, p28) failed `accept`** and are not on the drone. All three
+  crash less than the PID (22, 27 and 38 against 56 in 4608 flights), hold their place better and land softer.
+  - p26 and p27 go too far past the take-off height (worst 10% of flights 7 cm, PID 3 cm).
+  - p28, the current recipe ([nn/README.md](nn/README.md)), is charged for that up to 10 cm in its first phase, not 6.5, and no longer does (3.6 cm).
+    It fails on the nose direction (1.9 against 0.4 deg), the tilt away from the stick (3.7 against 3.3 deg), moves, and sliding at take-off
+    (31 against 28 cm). One run so far; a second with another seed is under way.
+
+| Simulated flights, lower is better | PID | p22 |
+|---|---|---|
+| crashes in 4608 flights | 56 | **36** |
+| take-off, sinks back after it | 4.6 cm | **0.1 cm** |
+| take-off, slides sideways | 28 cm | **26 cm** |
+| take-off, past its height | 1.0 cm | 0.9 cm |
+| the same, worst 10% of flights | 2.8 cm | 3.2 cm |
+| distance from its spot | 9.6 cm | **6.7 cm** |
+| rolls on after the stick is released | 53 cm | **35 cm** |
+| height error | 10.5 cm | **8.7 cm** |
+| moves up/down over a step or furniture | 9.9 cm | **8.0 cm** |
+| touchdown speed | 0.62 m/s | **0.27 m/s** |
+| wobble | 17.4 deg/s | 17.9 deg/s |
+| nose direction error | **0.4 deg** | 0.7 deg |
+
+Mean of six `accept` exams on different unseen flights, on the corrected simulator. p22 passed four; it failed one on the worst 10%
+of take-offs and one on crashes (11 against 8), while over all six it is within the test's margin on the first and has fewer crashes. One
+exam of 768 flights is too few for a close verdict.
+
+- **Next**: equal real flights, PID against p22; the nose direction and tilt of the p28 recipe; the new edge check
+  (`sim/firmware_surface.py`: did the drone climb, or did the furniture below end?) into the firmware; more flights in `accept`.
 
 ## What we changed over the original firmware
 Original: **https://github.com/m5stack/M5StampFly**. The PID and all its gains are the original ones.

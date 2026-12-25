@@ -18,3 +18,13 @@ Run from the repo root (environment: root README):
 .venv/bin/python -m nn.rl_pilot export --policy nn/out/NAME.zip
 .venv/bin/python -m nn.nn_core_check nn/out/NAME.zip
 ```
+
+The current recipe (p28), from zero in two phases, about an hour on 20 cores. The PID's copy it starts from is made by the first command:
+
+```
+.venv/bin/python -m nn.rl_pilot train --easy --seed 1 --policy nn/out/pilot_p28_1a.zip --steps 6e7
+.venv/bin/python -m nn.rl_pilot train --seed 1 --start nn/out/pilot_p28_1a.zip --policy nn/out/pilot_p28_1.zip --steps 2e7
+.venv/bin/python -m nn.rl_pilot accept --policy nn/out/pilot_p28_1.zip
+```
+
+It does not pass `accept` yet (root README, Status).
