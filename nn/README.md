@@ -30,6 +30,8 @@ nn/train.sh condor 1     # recipe, seed; about an hour or more with a GPU, exams
 It copies the PID, trains, flies the six exams and prints the score. Everything lands in `nn/out/condor-1/`: the network (`condor-1.zip`),
 the exams (`accept.txt`), the training log (`train.log`) and the exact packages used (`env.txt`). Then `export` and `nn_core_check` as above.
 
+**`condor` is the standard recipe** (chosen 2026-12-25: Condor-1 has the best score and flew well for real); new ones build on it.
+
 | Recipe | Trained on commit | What it does | Scores so far (PID = 1) |
 |---|---|---|---|
 | `condor` | `e8b4aca` | 50M steps: whole flights first, from 25M on also flights that start in the air | seeds 1, 2, 3: 1.32, 1.19, 1.10 |
@@ -45,14 +47,14 @@ the exams (`accept.txt`), the training log (`train.log`) and the exact packages 
 
 ### Names
 
-Birds in alphabetical order, oldest first; the number is the seed. Older commits, logs and the firmware on the drone use the old numbers:
+Birds in alphabetical order, oldest first; the number is the seed. Older commits and logs use the old numbers:
 
 | Name | Was | |
 |---|---|---|
 | Albatross | p20 | older simulator; Buzzard continued from it |
 | Buzzard | p22 | the first to pass `accept`; flew for real in firmware 0.11.13 |
-| Condor-1, -2, -3 | p26 | recipe `condor` |
-| Dove | p27 | on the drone (firmware 0.11.14, which calls it `pilot_p27`) |
+| Condor-1, -2, -3 | p26 | recipe `condor`; Condor-1 is on the drone (firmware 0.11.15) |
+| Dove | p27 | was on the drone in firmware 0.11.14 (as `pilot_p27`), never flown |
 | Eagle-1, -2 | p28 | recipe `eagle` |
 
 The next recipe is Falcon. Numbers without a bird (p11-p19, p21, p23-p25, in comments) are early experiments that were not kept.

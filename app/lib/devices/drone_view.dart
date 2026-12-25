@@ -45,7 +45,10 @@ class _DroneViewState extends State<DroneView> {
     // While landing, tilt and turn still steer (the drone ignores up/down then): fw 0.5.2+
     final steering = connected && (mode == 'FLY' || mode == 'LAND');
 
-    // Top bar, full width: back to the device list, status, then the numbers
+    final nn = d.telemetry['nn']; // null: firmware before 0.9.2, no switch
+    final test = d.telemetry['test']; // null: firmware before 0.11.9, no test flight; '1' during one
+
+    // Top bar, full width: back to the device list, status, the numbers, then the menu
     final topBar = HudPanel(
       accent: color,
       padding: const EdgeInsets.fromLTRB(4, 8, 18, 8),
@@ -63,7 +66,7 @@ class _DroneViewState extends State<DroneView> {
                   children: [
                     Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
                     const SizedBox(width: 8),
-                    Text(status.toUpperCase(), style: Hud.value(size: 18, color: color).copyWith(letterSpacing: 1.5)),
+                    Text((test == '1' && mode == 'FLY' ? 'Testing' : status).toUpperCase(), style: Hud.value(size: 18, color: color).copyWith(letterSpacing: 1.5)),
                   ],
                 ),
                 if (mode == 'FLY' || mode == 'LAND')
@@ -89,11 +92,24 @@ class _DroneViewState extends State<DroneView> {
               ],
             ),
           ),
+          // Test flight (fw 0.11.9+): the drone hops, runs its tests and lands by itself (PID flying).
+          // Any stick or turn/up/down press takes over; Land and Kill work as always.
+          if (test != null)
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert, color: Hud.text),
+              tooltip: 'More',
+              onSelected: (_) => d.control('test'),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'test',
+                  enabled: connected && mode == 'PARK' && nn != '1',
+                  child: Text(nn == '1' ? 'Test flight (PID only)' : 'Test flight'),
+                ),
+              ],
+            ),
         ],
       ),
     );
-    final nn = d.telemetry['nn']; // null: firmware before 0.9.2, no switch
-    final test = d.telemetry['test']; // null: firmware before 0.11.9, no test flight; '1' during one
     final buttons = Column(
       children: [
         if (nn != null) ...[
@@ -114,20 +130,6 @@ class _DroneViewState extends State<DroneView> {
                 onPressed: connected && mode == 'PARK' ? () => d.control('takeoff') : null,
               ),
             ),
-            // Test flight (fw 0.11.9+): the drone hops, runs its tests and lands by itself (PID flying).
-            // Any stick or turn/up/down press takes over; Land and Kill work as always.
-            if (test != null) ...[
-              const SizedBox(width: 10),
-              Expanded(
-                child: GlowButton(
-                  label: test == '1' ? 'Testing' : 'Test',
-                  icon: Icons.science,
-                  color: Hud.green,
-                  height: 48,
-                  onPressed: connected && mode == 'PARK' && nn != '1' ? () => d.control('test') : null,
-                ),
-              ),
-            ],
             const SizedBox(width: 10),
             Expanded(
               child: GlowButton(
