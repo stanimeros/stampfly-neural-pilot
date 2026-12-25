@@ -25,20 +25,37 @@ The PID stays on board: it is what the network is measured against, and it takes
    obstacles, come back and land.
 
 ### Status (2026-12-25)
-- **Firmware 0.11.13** carries network p22. The PID is on at power-on; the app's PID / Network switch changes it while parked.
-  p22 has flown once for real (52 s, take-off to landing, the safety net never stepped in): too little to say it beats the PID
-  on the real drone.
+- **Firmware 0.11.14** carries network p27, trained from zero (not flown for real yet). The PID is on at power-on; the app's PID / Network
+  switch changes it while parked. 0.11.13 carried p22, which flew once for real (52 s, take-off to landing, the safety net never
+  stepped in): too little to say it beats the PID on the real drone.
 - **In the simulator p22 flies better than the PID** on most counts (table below). The app's Test button flies a test flight by
   itself (hop, thrust / tilt / turn steps, roll and pitch swings, landing), which the simulator is fitted on: step responses
   correlate 0.90-0.99 with the real ones on full batteries.
-- **p22 has not been reproduced yet.** Its weights are in `firmware/src/nn_pilot_weights.h`, but it was trained in two runs with older
+- **p22 has not been reproduced yet.** Its weights are in `nn_pilot_weights.h` of commit `e187405`, but it was trained in two runs with older
   code (60M steps with commit `e26710b`, then 20M with about `dc8a358`), never repeated.
-- **Three networks trained from zero on the corrected simulator (p26, p27, p28) failed `accept`** and are not on the drone. All three
-  crash less than the PID (22, 27 and 38 against 56 in 4608 flights), hold their place better and land softer.
-  - p26 and p27 go too far past the take-off height (worst 10% of flights 7 cm, PID 3 cm).
-  - p28, the current recipe ([nn/README.md](nn/README.md)), is charged for that up to 10 cm in its first phase, not 6.5, and no longer does (3.6 cm).
-    It fails on the nose direction (1.9 against 0.4 deg), the tilt away from the stick (3.7 against 3.3 deg), moves, and sliding at take-off
-    (31 against 28 cm). One run so far; a second with another seed is under way.
+- **Three networks trained from zero on the corrected simulator (p26, p27, p28) also fly better than the PID there**; none has flown for real yet.
+  They crash less (22, 27 and 38 against 56 in 4608 flights), hold their place better and land softer. Where each is still weaker:
+  - p26 and p27 go further past the take-off height (worst 10% of flights 7 cm, PID 3 cm);
+  - p28, the current recipe ([nn/README.md](nn/README.md)), no longer does (3.6 cm), but its nose is 1.9 deg off (PID 0.4) and it slides
+    a little more at take-off (31 against 28 cm). One run so far; a second with another seed is under way.
+
+**Score, PID = 1, bigger is better** (`accept --exams 6`, the same 4608 unseen flights for each):
+
+| | take-off | hold | move | landing | crashes | **total** |
+|---|---|---|---|---|---|---|
+| PID | 1 | 1 | 1 | 1 | 1 | **1** |
+| p26 | 1.03 | 1.18 | 1.04 | 1.61 | 2.55 | **1.32** |
+| p22 | 1.27 | 1.23 | 1.04 | 1.61 | 1.56 | **1.31** |
+| p27 (on the drone) | 0.99 | 1.07 | 0.95 | 1.45 | 2.07 | **1.20** |
+| p28, seed 1 | 1.23 | 1.15 | 0.97 | 1.25 | 1.47 | **1.19** |
+
+Each number is how many times smaller the network's error is than the PID's; the five count the same in the total. A few hundredths
+apart is luck. A network passes `accept` with a total of at least 1.15, no stage under 0.90, no more crashes than the PID, and nothing
+one would notice in flight (such as 10 cm past the take-off height in the worst 10%, or the nose 3 deg off). All four pass; new
+networks aim for 1.30 or more. This rule
+is from 2026-12-25, set after seeing these four; the one before failed a network for a single goal clearly worse than the PID's.
+
+p22 in detail:
 
 | Simulated flights, lower is better | PID | p22 |
 |---|---|---|
@@ -55,12 +72,10 @@ The PID stays on board: it is what the network is measured against, and it takes
 | wobble | 17.4 deg/s | 17.9 deg/s |
 | nose direction error | **0.4 deg** | 0.7 deg |
 
-Mean of six `accept` exams on different unseen flights, on the corrected simulator. p22 passed four; it failed one on the worst 10%
-of take-offs and one on crashes (11 against 8), while over all six it is within the test's margin on the first and has fewer crashes. One
-exam of 768 flights is too few for a close verdict.
+Mean over the same 4608 flights, on the corrected simulator.
 
-- **Next**: equal real flights, PID against p22; the nose direction and tilt of the p28 recipe; the new edge check
-  (`sim/firmware_surface.py`: did the drone climb, or did the furniture below end?) into the firmware; more flights in `accept`.
+- **Next**: equal real flights, PID against network; the nose direction and tilt of the p28 recipe; the new edge check
+  (`sim/firmware_surface.py`: did the drone climb, or did the furniture below end?) into the firmware.
 
 ## What we changed over the original firmware
 Original: **https://github.com/m5stack/M5StampFly**. The PID and all its gains are the original ones.

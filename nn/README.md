@@ -27,4 +27,9 @@ The current recipe (p28), from zero in two phases, about an hour on 20 cores. Th
 .venv/bin/python -m nn.rl_pilot accept --policy nn/out/pilot_p28_1.zip
 ```
 
-It does not pass `accept` yet (root README, Status).
+p26, the best score so far of those from zero (1.32), was one run with the code of commit `e8b4aca`:
+`train --progressive --seed 1 --policy nn/out/pilot_p26_1.zip --steps 5e7`.
+
+`accept` ends with the score (PID = 1, bigger is better) per stage, for crashes and in total, and PASS or
+the reasons it failed (`verdict` in `rl_pilot.py`). It flies six exams of 768 flights; `--exams 1` is quicker but too few for a close verdict.
+Results so far: root README, Status.

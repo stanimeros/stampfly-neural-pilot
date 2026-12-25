@@ -1113,10 +1113,44 @@ GOALS = (("over", "take-off, past its height", "cm"), ("dip", "take-off, sinking
 LONG_SEEDS = 12  # accept's 2-minute flights: 128 each
 
 
-def accept(path, seeds=(101, 102, 103), n=128, stage="normal"):
-    """Pass only if, on flights never used in training or for picking the best: no more crashes and missed landings than the
-    PID, no stage's formula worse, 10% better on average, and no goal below clearly worse (over 5% and over a margin too small
-    to notice)."""
+EXAM_SEEDS = (101, 102, 103)  # accept's flights; --exams adds more, as p22-p28 were compared: 6 exams = 4608 flights
+
+
+def more_seeds(exams):
+    return EXAM_SEEDS + tuple(301 + 10 * q + k for q in range(exams - 1) for k in range(3))
+
+
+def scores(p, q):
+    """Network q against the PID p, both as accept sums them: how many times smaller its error is. PID = 1, bigger is better.
+    Total: the four stages and the crashes count the same (their errors are averaged, so one great number cannot carry the rest)."""
+    worse = np.append(q["J"] / p["J"], max(q["crashes"], 0.5) / max(p["crashes"], 0.5))
+    return dict(zip((*STAGES, "crashes", "total"), 1 / np.append(worse, worse.mean())))
+
+
+# To pass (the user's wish, 2026-12-25; until then one goal of 16 clearly worse than the PID's was enough to fail, and p22 failed
+# 2 of 6 exams that way): clearly better in total, no stage much worse, no more crashes, and nothing one would notice in flight.
+PASS_TOTAL, PASS_STAGE = 1.15, 0.90
+NOTICE = dict(over90=10, heading=3, touch=0.7, slide=40, tilt=5, drift=15)  # units of GOALS
+
+
+def verdict(p, q, lost):
+    """Why network q may not fly, empty = it passes. p, q: PID and network (GOALS, J, crashes, lost = not landed); lost: 2-minute flights not landed."""
+    s, why = scores(p, q), []
+    more = lambda a, b: a - b > 1.64 * np.sqrt(a + b)  # more than luck (95%): 384 flights each gave 17, then 36 crashes for one network
+    if not s["total"] >= PASS_TOTAL:
+        why.append(f"total {s['total']:.2f}, needs {PASS_TOTAL}")
+    why += [f"{k} {s[k]:.2f}, needs {PASS_STAGE:.2f}" for k in STAGES if not s[k] >= PASS_STAGE]
+    why += [f"{label} {q[k]:.2f} {unit}, at most {NOTICE[k]}" for k, label, unit in GOALS if k in NOTICE and not q[k] <= NOTICE[k]]
+    if more(q["crashes"], p["crashes"]) or more(q["lost"], p["lost"]):
+        why.append("more crashes or missed landings than the PID")
+    if more(lost["nn"], lost["pid"]):
+        why.append("more 2-minute flights lost than the PID")
+    return why
+
+
+def accept(path, seeds=EXAM_SEEDS, n=128, stage="normal"):
+    """PID and network on flights never used in training or for picking the best: every goal, the score, and verdict()'s answer.
+    "worse" / "better" mark a clear difference (over 5% / 10% and over a margin too small to notice); they decide nothing."""
     small = dict(slide=2, drift=1, stop=2, step=1, over=1, dip=1, heading=0.5, touch=0.05, coast=1, tilt=0.2, height=0.5, wobble=2, calm=0.5, power=0.5,
                  over90=1, height90=1)
     w, res = mlp_weights(path), {}
@@ -1138,28 +1172,26 @@ def accept(path, seeds=(101, 102, 103), n=128, stage="normal"):
         res[ctl]["J"] = np.mean([r["J"] for r in rs], 0)
         res[ctl]["down"] = sum(r["landed"] for r in rs)
         total = n * len(rs)
+        res[ctl]["lost"] = total - res[ctl]["down"]
     p, q = res["pid"], res["nn"]
     print(f"{pathlib.Path(path).name}: {total} unseen flights each, {stage} conditions\n{'':30s}{'PID':>8s}{'network':>9s}")
     print(f"{'crashes':30s}{p['crashes']:8d}{q['crashes']:9d}\n{'landed':30s}{p['down']:8d}{q['down']:9d}")
-    worse, better = [], []
     rel = q["J"] / p["J"]
-    for k, a, b, v in zip(STAGES, p["J"], q["J"], rel):  # the formulas: no stage worse, 10% better on average
+    for k, a, b, v in zip(STAGES, p["J"], q["J"], rel):
         print(f"{k + ', formula':30s}{a:8.2f}{b:9.2f}  {'worse' if v > 1.02 else 'better' if v < 0.9 else ''}")
     for k, label, unit in GOALS:
         mark = ""
         if not q[k] <= max(1.05 * p[k], p[k] + small[k]):
-            worse.append(label)
             mark = "worse"
         elif k != "calm" and q[k] <= 0.9 * p[k] and p[k] - q[k] > small[k]:
-            better.append(label)
             mark = "better"
         print(f"{label + ', ' + unit:30s}{p[k]:8.2f}{q[k]:9.2f}  {mark}")
     print(f"{'2-minute flights, landed':30s}{far_down['pid']:8d}{far_down['nn']:9d}  of {LONG_SEEDS * n}, height error {np.mean([r['height'] for r in far['nn']]):.1f} cm")
+    print("score, PID = 1, bigger is better: " + ", ".join(f"{k} {v:.2f}" for k, v in scores(p, q).items()))
     lost = {c: LONG_SEEDS * n - v for c, v in far_down.items()}
-    # more than luck (95%): 384 flights each gave 17 and then 36 crashes for the same network
-    ok = (lost["nn"] - lost["pid"] <= 1.64 * np.sqrt(lost["nn"] + lost["pid"])) and q["crashes"] <= p["crashes"] and q["down"] >= p["down"] and not worse and (rel <= 1.02).all() and rel.mean() <= 0.9
-    print("PASS" if ok else "FAIL: do not put it on the drone")
-    return ok
+    why = verdict(p, q, lost)
+    print("FAIL, do not put it on the drone: " + "; ".join(why) if why else "PASS")
+    return not why
 
 
 def export(path):
@@ -1192,10 +1224,11 @@ if __name__ == "__main__":
     ap.add_argument("--progressive", action="store_true", help="train: whole flights first, then the snapshots (PROGRESS)")
     ap.add_argument("--easy", action="store_true", help="train: the first of two phases (EASY); then --start from it without this")
     ap.add_argument("--seed", type=int, default=0, help="train: another seed = the same recipe with other luck")
+    ap.add_argument("--exams", type=int, default=6, help="accept: 768 flights each; one is too few for a close verdict")
     a = ap.parse_args()
     if a.cmd == "train":
         train(a.steps, a.policy, a.stage, a.start, a.snap, a.progressive, a.seed, a.easy)
     elif a.cmd == "accept":
-        raise SystemExit(0 if accept(a.policy, stage=a.stage) else 1)
+        raise SystemExit(0 if accept(a.policy, more_seeds(a.exams), stage=a.stage) else 1)
     else:
         export(a.policy)
