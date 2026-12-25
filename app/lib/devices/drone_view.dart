@@ -103,7 +103,13 @@ class _DroneViewState extends State<DroneView> {
                 PopupMenuItem(
                   value: 'test',
                   enabled: connected && mode == 'PARK' && nn != '1',
-                  child: Text(nn == '1' ? 'Test flight (PID only)' : 'Test flight'),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.science, color: Hud.green),
+                      const SizedBox(width: 12),
+                      Text(nn == '1' ? 'Test flight (PID only)' : 'Test flight'),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -206,7 +212,8 @@ class _DroneViewState extends State<DroneView> {
 
   /// Speed over the floor from the floor sensor (fw 0.9.9+), arrows as seen from behind the drone.
   Widget _moving(double vx, double vy, double quality, bool holding) {
-    if (quality == 0) return const Readout(label: 'Moving', value: 'No view', color: Hud.amber);
+    // Too dark, too plain or too close to the floor: no speed, no position hold
+    if (quality == 0) return const Readout(label: 'Moving', value: '—');
     final forward = '${vx < 0 ? '↓' : '↑'}${vx.abs().toStringAsFixed(2)}';
     final side = '${vy < 0 ? '←' : '→'}${vy.abs().toStringAsFixed(2)}';
     return Readout(

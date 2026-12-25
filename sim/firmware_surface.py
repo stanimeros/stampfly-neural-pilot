@@ -24,6 +24,11 @@ GAP = 0.45                  # s without a reading the accelerometer can bridge
 KH, KV, KB = 0.6, 5.0, 1.0  # how much of a reading's surprise corrects height, speed (1/s), accelerometer error (1/s^2)
 BIAS_MAX = 1.5              # m/s^2
 RING = 40
+# A reading this much farther than the take-off floor can be is false (one of 5.08 m over a bed, v11 flight 12: the height went to 5 m
+# and the safety net landed it). If it stays for more than FAR_N readings there is a lower floor (it took off from furniture): the
+# height goes on from where it was, never jumps
+# A jump of TOO_FAR is an edge near the ground too. Over MOST is no reading at all: it flies up to 1.5 m.
+TOO_FAR, FAR_N, MOST = 0.25, 3, 2.5
 
 
 class Surface:
@@ -34,13 +39,14 @@ class Surface:
         self.air, self.follow = np.zeros(n, int), np.zeros(n, int)
         self.past, self.pushed = z(3), z(3)  # the last readings' surprises; what the correction since put on the speed
         self.ring, self.late, self.pos = z(RING), np.full(n, round((LATE_S - 0.03) * 330)), 0  # the sim's accelerometer is 30 ms late already
-        self.caught = np.zeros(n, bool)
+        self.caught, self.far, self.bad = np.zeros(n, bool), np.zeros(n, int), np.zeros(n, bool)
+        self.floor = np.zeros(n)  # the lowest `off` can be: 0 = the floor it took off from
 
     def reset(self, m, h=0.0, v=0.0, air=0):
-        for a in (self.off, self.b, self.dv, self.dh, self.T):
+        for a in (self.off, self.floor, self.b, self.dv, self.dh, self.T):
             a[m] = 0
         self.h[m], self.v[m], self.last[m] = (np.broadcast_to(x, self.n)[m] for x in (h, v, h))
-        self.follow[m] = 0
+        self.follow[m] = self.far[m] = 0
         self.air[m] = air
         self.ring[:, m] = 0
         self.past[:, m] = self.pushed[:, m] = 0
@@ -55,10 +61,18 @@ class Surface:
         self.T += dt
 
     def read(self, m, raw):
-        """A new ToF reading (m; 0 = nothing in range) for drones m. Returns the height above the take-off floor."""
-        good = m & (raw > 0.02)
+        """A new ToF reading (m; 0 = nothing in range) for drones m. Returns the height above the take-off floor
+        (not for those in `bad`: a false reading)."""
+        good = m & (raw > 0.02) & (raw <= MOST)
+        none = m & (raw > MOST)
         moved = self.v * self.T + self.dh  # since the last good reading, by the accelerometer
         jump = raw - self.last - moved
+        deep = good & self.lowest & (raw + self.floor - (self.h + moved) > TOO_FAR)
+        self.bad = deep & (self.far < FAR_N)
+        wild = self.bad | none
+        self.far = np.where(self.bad, self.far + 1, np.where(good, 0, self.far))
+        good, deep = good & ~self.bad, deep & ~self.bad
+        self.floor = np.where(deep, self.h + moved - raw, self.floor)
         long = good & (self.T > GAP)       # nothing seen for long: the height goes on from the prediction
         near = good & (raw < NEAR)
         self.air = np.where(near & (self.follow == 0), 0, np.where(good, self.air + 1, self.air))
@@ -66,13 +80,13 @@ class Surface:
         v1 = self.v + self.dv
         # three readings on the accelerometer alone: undo what the first ones changed in height and speed
         s3 = jump + self.past[0] + self.past[1] + self.pushed[0] * self.T + self.pushed[1] * (2 * self.T)
-        slid = ready & (self.follow == 0) & (np.abs(jump) <= EDGE) & (np.abs(s3) > EDGE3) & (np.sign(jump) == np.sign(s3)) & (self.air > SETTLE + 3)
+        slid = ready & ~deep & (self.follow == 0) & (np.abs(jump) <= EDGE) & (np.abs(s3) > EDGE3) & (np.sign(jump) == np.sign(s3)) & (self.air > SETTLE + 3)
         sharp = ready & (self.follow == 0) & ((np.abs(jump) > EDGE) | long)
         on = good & (self.follow > 0)
-        sharp = sharp | slid
+        sharp = sharp | slid | deep | (good & (np.abs(jump) > TOO_FAR))
         self.off = self.off - np.where(slid, s3, np.where(sharp | on, jump, 0))
         if self.lowest:
-            self.off = np.maximum(self.off, 0.0)
+            self.off = np.where(deep, self.floor, np.maximum(self.off, self.floor))
         self.follow = np.where(sharp, FOLLOW, np.where(on, self.follow - 1, self.follow))
         # own height and speed: predicted, then corrected by the reading, except at an edge
         pred, seen = self.h + moved, raw + self.off
@@ -89,5 +103,5 @@ class Surface:
         self.last = np.where(good, raw, self.last)
         for a in (self.dv, self.dh, self.T):
             a[good] = 0
-        self.caught = sharp
+        self.caught, self.bad = sharp, wild
         return seen

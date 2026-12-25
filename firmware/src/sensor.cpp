@@ -25,6 +25,7 @@
 
 #include "flow.hpp"
 #include "sensor.hpp"
+#include "surface.hpp"
 #include "baro.hpp"
 #include "imu.hpp"
 #include "tof.hpp"
@@ -72,38 +73,12 @@ volatile float Altitude2       = 0.0f;
 volatile uint32_t Tof_last_ms   = 0;  // millis() of the last bottom ToF reading (failsafes: mission.cpp)
 volatile float Clearance       = 0.0f;  // real distance to whatever is below (m), furniture included
 
-// Height comes from the bottom ToF; the barometer confirms falls. The ToF measures the distance to
-// whatever is below, so flying onto a bed it reads 0.6 m "lower" and the drone climbed to make up for it.
-// The barometer cannot be the height itself (it sits in the prop wash: 0.2-0.9 m off, changing with
-// thrust, v3 flight 3), but over half a second while flying its changes are good (v3 flight 2: flat
-// while the ToF dropped 0.6 m onto the bed). So: if the ToF moved a lot in CHECK_WINDOW and the barometer
-// did not confirm it, the surface changed, not the drone: that part goes into Surface_offset_mm and the
-// height stays continuous (height above the takeoff floor). Clearance stays the raw ToF.
-#define BARO_M_PER_PA    0.085f  // 1 Pa = 8.5 cm near sea level
-#define CHECK_WINDOW     15      // ToF samples, ~0.5 s at 30 Hz
-#define CHECK_MIN_MM     250     // ToF must move at least this much in the window
-#define CHECK_UNCONF_MM  200     // and the barometer must disagree by this much
-                                // Replaying v3 flights 1-3 (3 bed crossings): 350/300 caught 3, no false;
-                                // 250/200 caught 3, 3 false (fast overshoots the barometer lags); 200/150: 13 false
-#define CHECK_SETTLE     105     // samples (~3.5 s) after the motors start: takeoff prop wash settled
-#define CHECK_MIN_RANGE  150     // below this: ground effect, landing, touchdown
-#define CHECK_FOLLOW     15      // after a catch, follow the rest of the edge for up to ~0.5 s (v3 flight 4:
-                                 // catching only part of each step left ~0.2 m per crossing, adding up to 0.5 m)
-// The barometer alone took real smooth sinks and climbs for steps (v10 flight 4 at 31.5 s: falling at 0.9 m/s, height
-// +0.26 m; flight 5 at 40.8 s: landing, +0.94 m, fell, 2 g cut; at 35.5 s: a climb, -0.35 m). So the accelerometer
-// must disagree too: the height it predicts over the window (speed at the start + the push since) is what the drone
-// really moved; a floor step moves the ToF without any push. Replayed on 25 flights: no catch while landing, the bed
-// crossings (v6 8, v7 1, v8 2) still caught.
-static float Imu_dv = 0.0f, Imu_dh = 0.0f, Imu_dt = 0.0f;  // since the last ToF sample: speed and height from the push
-// Furniture edges need a faster catch: low over a couch the ToF went 0.31 -> 0.69 m in one sample (v10 flights 6, 7),
-// the height estimate jumped 0.4 m up in 50 ms, long before the window above could see it, the PID cut the thrust
-// and the drone hit the couch (2 g cut). So each reading is also checked against the one before (across a few
-// 0 readings, which come right at an edge): a jump the accelerometer does not explain is the surface.
-// Unexplained jumps between readings: up to 116 mm in normal flights (v10 1-5), dozens over 150 over furniture.
-#define EDGE_MM          150     // unexplained jump between two readings
-#define EDGE_GAP         4       // 0 readings bridged (~130 ms; normal flights had up to 3 in a row)
-static int16_t Surface_offset_mm = 0;
-static float Baro_smooth_mm      = 0.0f;  // barometer height, smoothed (only changes are used)
+// Height comes from the bottom ToF, which measures to whatever is below: flying onto a bed it reads 0.45 m "lower". The edge check
+// (surface.hpp) works out from the accelerometer what the drone itself moved; the rest is the surface and goes into Below.off, so
+// the height stays the one above the take-off floor. Clearance stays the raw ToF.
+// Until 0.11.15 it used a filtered (late) accelerometer and the barometer, and put the drone's own climb at an edge on the surface:
+// 0.3 m up by itself (v11 flight 10), 0.4 m over a bed (flight 11).
+static Surface Below;
 volatile float Alt_velocity    = 0.0f;
 volatile float Az              = 0.0;
 volatile float Az_bias         = 0.0;
@@ -324,12 +299,8 @@ float sensor_read(void) {
 
         // Get Altitude (30Hz)
         Az = az_filter.update(-Accel_z_d, sens_interval);
-        {
-            const float a = Az * 9.81f;  // m/s^2 up (Az: g, 0 hovering)
-            Imu_dh += Imu_dv * sens_interval + 0.5f * a * sens_interval * sens_interval;
-            Imu_dv += a * sens_interval;
-            Imu_dt += sens_interval;
-        }
+        // m/s^2 up, unfiltered: the filters above are ~0.2 s late
+        Below.push(-(Accel_z_raw - Accel_z_offset) * cosf(Roll_angle) * cosf(Pitch_angle) * 9.81f, sens_interval);
 
         if (dcnt > interval) {
             if (ToF_bottom_data_ready_flag) {
@@ -346,7 +317,7 @@ float sensor_read(void) {
                 // In the air 0 (nothing in range) is no reading. It counted as one: the "height sensor silent" landing
                 // never came, the height froze and the drone went up to the ceiling (v10 flight 8)
                 const bool in_air = Mode == FLIGHT_MODE || Mode == AUTO_LANDING_MODE;
-                if (RawRange > 0 || !in_air) Tof_last_ms = millis();
+                if (!in_air) Tof_last_ms = millis();
                 // Front ToF: every cycle while parked (stock), about 10 Hz in flight (obstacle stop)
                 static uint8_t front_cnt = 0;
                 if (Mode == PARKING_MODE || ++front_cnt >= 3) {
@@ -357,19 +328,19 @@ float sensor_read(void) {
                     Front_mm      = RawRangeFront > 0 ? RawRangeFront : 9999;
                     Front_ms      = millis();
                 }
-                if (RawRange > 20) {
+                if (!in_air && RawRange > 20) {
                     Range = RawRange;
                 }
                 if (RawRangeFront > 0.01) {
                     RangeFront = RawRangeFront;
                 }
 
-                // 外れ値処理
+                // 外れ値処理 (on the ground only: in the air the edge check needs every reading as it is)
                 deff = Range - old_range[1];
-                if (deff > 500 && outlier_counter < 2) {
+                if (!in_air && deff > 500 && outlier_counter < 2) {
                     Range = old_range[1] + (old_range[1] - old_range[3]) / 2;
                     outlier_counter++;
-                } else if (deff < -500 && outlier_counter < 2) {
+                } else if (!in_air && deff < -500 && outlier_counter < 2) {
                     Range = old_range[1] + (old_range[1] - old_range[3]) / 2;
                     outlier_counter++;
                 }
@@ -380,137 +351,25 @@ float sensor_read(void) {
                     old_range[1]    = Range;
                 }
 
-                // Falls confirmed by the barometer (see CHECK_WINDOW)
-                {
-                    static int16_t tof[CHECK_WINDOW + 1];  // [0] newest
-                    static float baro[CHECK_WINDOW + 1];
-                    static float vk[CHECK_WINDOW + 1], dv[CHECK_WINDOW + 1], dh[CHECK_WINDOW + 1], dts[CHECK_WINDOW + 1];
-                    const float imu_dv = Imu_dv, imu_dh = Imu_dh, imu_dt = Imu_dt;  // the interval ending now
-                    Imu_dv = Imu_dh = Imu_dt = 0.0f;
-                    static uint8_t n           = 0;
-                    static uint16_t airborne_n = 0;
-                    static uint8_t follow      = 0;  // samples left following an edge
-                    static int16_t tof_d, off_a, off_d, prev;  // edge start offset; ToF and offset at the catch
-                    static uint8_t still = 0;
-                    static int16_t e_tof = 0;              // edge check: the last good reading,
-                    static float e_v = 0.0f, e_h = 0.0f;  // the speed then and the height moved since (accelerometer)
-                    static uint8_t e_gap = 0;
-                    static bool e_ok     = false;
-                    static uint16_t lost = 0;    // 0 readings in a row
-                    static int16_t h_was = 0;    // height (mm) at the last sample
-                    // Landing too: a ToF jump or dropout while landing made a hard landing (v3 flight 4)
-                    const bool airborne = (Mode == FLIGHT_MODE || Mode == AUTO_LANDING_MODE) && baro_ok();
-                    if (RawRange > 0) {
-                        if (airborne && lost > EDGE_GAP) {
-                            // The floor is back in range: where it went meanwhile is unknown, so the height goes on from
-                            // the last one instead of jumping (a jump reads as a fast climb or fall)
-                            Surface_offset_mm = constrain(h_was - Range, -1500, 1500);
-                            follow = 0, n = 0, e_ok = false;
-                        }
-                        lost = 0;
-                    } else if (lost < 0xFFFF)
-                        lost++;
-                    if (!airborne) {
-                        Surface_offset_mm = 0;
-                        n                 = 0;
-                        airborne_n        = 0;
-                        follow            = 0;
-                        e_ok              = false;
-                    } else if (follow > 0) {
-                        // ready for the next edge the moment this one is done (v10 flight 6: couch, then off it 0.8 s later)
-                        if (RawRange > 20) e_tof = Range, e_v = Alt_velocity, e_h = 0.0f, e_gap = 0, e_ok = Range >= CHECK_MIN_RANGE;
-                        else e_h += e_v * imu_dt + imu_dh, e_v += imu_dv, e_gap++;
-                        // The rest of the edge: the drone holds its height now (the estimate did not jump), so
-                        // what the ToF still slides is the surface. ToF only: the barometer's prop-wash error
-                        // moves with the motors right at the edge. Ends once the ToF settles.
-                        follow--;
-                        if (Range >= CHECK_MIN_RANGE) {
-                            still             = abs(Range - prev) < 20 ? still + 1 : 0;
-                            prev              = Range;
-                            Surface_offset_mm = constrain(off_d - (Range - tof_d), -1000, 1000);
-                        }
-                        if (still >= 3) follow = 0;
-                        if (follow == 0) {
-                            link_log('I', "surface below changed: %+.2f m, height kept",
-                                     (Surface_offset_mm - off_a) / 1000.0f);
-                            n = 0;
-                        }
-                    } else {
-                        if (airborne_n < 0xFFFF) airborne_n++;
-                        for (int i = CHECK_WINDOW; i > 0; i--) {
-                            tof[i]  = tof[i - 1];
-                            baro[i] = baro[i - 1];
-                            vk[i]   = vk[i - 1];
-                            dv[i]   = dv[i - 1];
-                            dh[i]   = dh[i - 1];
-                            dts[i]  = dts[i - 1];
-                        }
-                        tof[0]  = Range;
-                        baro[0] = Baro_smooth_mm;
-                        vk[0]   = Alt_velocity;
-                        dv[0] = imu_dv, dh[0] = imu_dh, dts[0] = imu_dt;
-                        if (Range < CHECK_MIN_RANGE) n = 0;  // near the ground: start over
-                        if (n < CHECK_WINDOW + 1) n++;
-                        // The edge check (EDGE_MM)
-                        e_h += e_v * imu_dt + imu_dh;
-                        e_v += imu_dv;
-                        bool edge = false;
-                        if (RawRange > 20 && Range >= CHECK_MIN_RANGE) {
-                            const float jump = (float)(Range - e_tof) - e_h * 1000.0f;  // mm the drone did not move
-                            if (e_ok && airborne_n > CHECK_SETTLE && fabsf(jump) > EDGE_MM) {
-                                off_a             = Surface_offset_mm;
-                                Surface_offset_mm = constrain(off_a - (int)jump, -1000, 1000);
-                                edge              = true;
-                            }
-                            e_tof = Range, e_v = Alt_velocity, e_h = 0.0f, e_gap = 0, e_ok = true;
-                        } else if (++e_gap > EDGE_GAP || Range < CHECK_MIN_RANGE) {
-                            e_ok = false;
-                            n    = 0;  // out of range: the window would span it
-                        }
-                        if (edge) {
-                            off_d  = Surface_offset_mm;
-                            tof_d  = Range;
-                            prev   = Range;
-                            still  = 0;
-                            follow = CHECK_FOLLOW;
-                        } else if (airborne_n > CHECK_SETTLE && n > CHECK_WINDOW) {
-                            const float d_tof  = (float)(tof[0] - tof[CHECK_WINDOW]);
-                            const float d_baro = baro[0] - baro[CHECK_WINDOW];
-                            const float unconf = d_tof - d_baro;
-                            float v = vk[CHECK_WINDOW], d_imu = 0.0f;  // m, from the speed at the window's start
-                            for (int i = CHECK_WINDOW - 1; i >= 0; i--) {
-                                d_imu += v * dts[i] + dh[i];
-                                v += dv[i];
-                            }
-                            d_imu *= 1000.0f;
-                            const bool imu_disagrees =
-                                fabsf(d_tof - d_imu) > CHECK_UNCONF_MM && fabsf(d_imu) < 0.5f * fabsf(d_tof);
-                            if (fabsf(d_tof) > CHECK_MIN_MM && fabsf(unconf) > CHECK_UNCONF_MM &&
-                                fabsf(d_baro) < 0.5f * fabsf(d_tof) && imu_disagrees) {
-                                // From the start of the window: the whole edge so far, then follow the rest
-                                off_a             = Surface_offset_mm;
-                                Surface_offset_mm = constrain(off_a - (int)unconf, -1000, 1000);
-                                off_d             = Surface_offset_mm;
-                                tof_d             = Range;
-                                prev              = Range;
-                                still             = 0;
-                                follow            = CHECK_FOLLOW;
-                            }
-                        }
-                    }
-                    h_was = Range + Surface_offset_mm;
+                // Did the surface below change?
+                if (!in_air) {
+                    Below.reset(Range / 1000.0f);
+                } else {
+                    static float off_was = 0.0f;
+                    const float off      = Below.off;
+                    const bool open      = Below.follow > 0;
+                    const bool used = Below.read(RawRange / 1000.0f);
+                    if (used) Range = RawRange;
+                    if (used || (RawRange > 0 && RawRange <= 20)) Tof_last_ms = millis();  // on the floor it is under 2 cm
+                    if (Below.caught) off_was = off;
+                    if (open && Below.follow == 0) link_log('I', "surface below changed: %+.2f m, height kept", Below.off - off_was);
                 }
-
             }
         } else
             dcnt++;
 
         Clearance = (float)Range / 1000.0f;
-        if (Baro_pa > 0.0f) {
-            const float mm = -Baro_pa * BARO_M_PER_PA * 1000.0f;  // absolute, only differences matter
-            Baro_smooth_mm = Baro_smooth_mm == 0.0f ? mm : Baro_smooth_mm + (mm - Baro_smooth_mm) * 0.02f;  // ~0.12 s
-        }
-        Altitude  = alt_filter.update((float)(Range + Surface_offset_mm) / 1000.0f, Interval_time);
+        Altitude  = alt_filter.update((float)Range / 1000.0f + Below.off, Interval_time);
         if (first_flag == 1)
             EstimatedAltitude.update(Altitude, Az, Interval_time);
         else

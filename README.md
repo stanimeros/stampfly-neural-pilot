@@ -25,8 +25,10 @@ The PID stays on board: it is what the network is measured against, and it takes
    obstacles, come back and land.
 
 ### Status (2026-12-25)
-- **Firmware 0.11.15** carries network Condor-1, trained from zero. It has flown once for real (25 s, take-off to landing, over a bed too; the
-  safety net never stepped in). The PID is on at power-on; the app's PID / Network
+- **Firmware 0.11.17** carries network Condor-1, trained from zero. It has flown three times for real, over a bed too. On the first and the
+  last (about 25 s each, take-off to landing) the safety net never stepped in; on the second one false laser reading of 5 m made it land (fixed).
+- **New edge check** (`firmware/src/surface.hpp`: did the drone climb, or did the furniture below begin or end?): flying onto the bed the height now
+  stays; coming off it the drone still dips ~0.35 m and its height is ~0.14 m wrong afterwards. The PID is on at power-on; the app's PID / Network
   switch changes it while parked. 0.11.13 carried Buzzard, which flew once for real (52 s, take-off to landing, the safety net never
   stepped in): too little to say it beats the PID on the real drone.
 - **In the simulator Buzzard flies better than the PID** on most counts (table below). The app's test flight (⋮ menu) flies by
@@ -83,8 +85,9 @@ Buzzard in detail:
 
 Mean over the same 4608 flights, on the corrected simulator.
 
-- **Next**: equal real flights, PID against network; the nose direction and tilt of the Eagle recipe; the new edge check
-  (`sim/firmware_surface.py`: did the drone climb, or did the furniture below end?) into the firmware.
+- **Next**: equal real flights, PID against network; the dip when it leaves furniture;
+  better networks
+  from the Condor recipe.
 
 ## What we changed over the original firmware
 Original: **https://github.com/m5stack/M5StampFly**. The PID and all its gains are the original ones.

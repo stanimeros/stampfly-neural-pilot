@@ -92,9 +92,11 @@ class FirmwareAlt:
             seen = self.ring[(self.pos - self.late) % len(self.ring), np.arange(self.n)]
             read = np.round((seen + self.rng.normal(0, self.noise, self.n)) * 1000) / 1000  # mm
             got = fresh & ~lost if lost is not None else fresh
-            self.raw = np.where(got, read, self.raw)
             if self.surface is not None:
                 self.surface.read(got, read)
+                got = got & ~self.surface.bad
+            self.raw = np.where(got, read, self.raw)
+            if self.surface is not None:
                 read = read + self.surface.off
             self.tof = np.where(got, read, self.tof)
             self.count = np.where(fresh, self.every, self.count)
