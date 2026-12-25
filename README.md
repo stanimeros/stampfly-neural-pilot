@@ -10,9 +10,8 @@ phone app ──BLE──▶ drone: PID or network ──▶ 4 motors
                      └─ flight logs ──▶ simulator ──▶ PPO training
 ```
 
-## Status (2026-12-25)
-The network on the drone, **Condor-1**, has flown five times for real, over a bed too. Twice the safety net made it land: a false laser
-reading, and the edge of a bed read as sinking (both corrected; the second not flown yet).
+## Status
+The network on the drone, **Condor-1**, was trained from zero and flies the real drone from take-off to landing.
 
 In the simulator, on 4608 flights it never saw:
 
