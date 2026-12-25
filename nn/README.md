@@ -52,8 +52,8 @@ Birds in alphabetical order, oldest first; the number is the seed. Older commits
 | Name | Was | |
 |---|---|---|
 | Albatross | p20 | older simulator; Buzzard continued from it |
-| Buzzard | p22 | the first to pass `accept`; flew for real in firmware 0.11.13 |
-| Condor-1, -2, -3 | p26 | recipe `condor`; Condor-1 is on the drone (firmware 0.11.15) |
+| Buzzard | p22 | the first to pass `accept`; flew once for real. Weights: commit `e187405`. Cannot be trained again exactly: 60M steps on `e26710b`, then 20M on about `dc8a358` |
+| Condor-1, -2, -3 | p26 | recipe `condor`; Condor-1 is on the drone |
 | Dove | p27 | was on the drone in firmware 0.11.14 (as `pilot_p27`), never flown |
 | Eagle-1, -2 | p28 | recipe `eagle` |
 
@@ -61,6 +61,20 @@ The next recipe is Falcon. Numbers without a bird (p11-p19, p21, p23-p25, in com
 
 ### The score
 
-`accept` ends with the score (PID = 1, bigger is better) per stage, for crashes and in total, and PASS or
-the reasons it failed (`verdict` in `rl_pilot.py`). It flies six exams of 768 flights; `--exams 1` is quicker but too few for a close verdict.
-Results so far: root README, Status.
+`accept` flies six exams of 768 flights the network never saw and compares it with the PID. Each number is how many times smaller its
+error is; PID = 1, bigger is better, a few hundredths is luck. It passes with a total of 1.15 or more, no stage under 0.90, no more crashes
+than the PID and nothing one would notice in flight (`verdict` in `rl_pilot.py`). New networks aim for 1.30. `--exams 1` is quicker, but
+too few for a close verdict.
+
+| | take-off | hold | move | landing | crashes | **total** |
+|---|---|---|---|---|---|---|
+| Condor-1 (on the drone) | 1.03 | 1.18 | 1.04 | 1.61 | 2.55 | **1.32** |
+| Buzzard | 1.27 | 1.23 | 1.04 | 1.61 | 1.47 | **1.30** |
+| Eagle-2 | 1.15 | 1.18 | 1.02 | 1.52 | 1.93 | **1.29** |
+| Dove | 0.99 | 1.07 | 0.95 | 1.45 | 2.07 | **1.20** |
+| Eagle-1 | 1.23 | 1.15 | 0.97 | 1.25 | 1.47 | **1.19** |
+| Condor-2 | 1.09 | 1.09 | 0.95 | 1.44 | 1.56 | **1.19** |
+| Condor-3 (fails) | 1.00 | 1.02 | 0.98 | 1.49 | 1.14 | **1.10** |
+
+Weak spots: Condor and Dove go 5-9 cm past the take-off height in the worst 10% of flights (PID 3 cm), Eagle-1 points its nose 1.9 deg off
+(PID 0.4).

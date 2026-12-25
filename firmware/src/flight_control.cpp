@@ -748,12 +748,14 @@ uint8_t auto_landing(void) {
     static float auto_throttle;
     static uint16_t counter = 0;
     static float old_alt[10];
+    static uint32_t high_ms = 0;  // last time it was over 10 cm
     float thrust_max;
 
     Alt_flag = 0;
     if (Landing_state == 0) {
         Landing_state = 1;
         counter       = 0;
+        high_ms       = millis();
         for (uint8_t i = 0; i < 10; i++) old_alt[i] = Altitude2;
         Thrust0 = hover_duty(Voltage);
     }
@@ -772,7 +774,10 @@ uint8_t auto_landing(void) {
     }
     // Without the ToF: the slow thrust decay above keeps it sinking; touchdown when the thrust is well below hover
     // The network was trained to fly down to 5 cm (rl_pilot.CUT_M); the PID cuts at 10 and drops
-    if ((tof_ok && Clearance < (Nn_active ? 0.05f : 0.1f)) || (!tof_ok && Thrust0 < 0.6f * hover_duty(Voltage))) {
+    // Under 10 cm for 0.3 s it has arrived too: with its height a little wrong it hopped at 6-10 cm for a second (v11 flight 14)
+    if (!tof_ok || Clearance >= 0.1f) high_ms = millis();
+    const bool arrived = millis() - high_ms > 300;
+    if ((tof_ok && (arrived || Clearance < (Nn_active ? 0.05f : 0.1f))) || (!tof_ok && Thrust0 < 0.6f * hover_duty(Voltage))) {
         flag          = 1;
         Landing_state = 0;
     } else
