@@ -2,8 +2,8 @@
 
 ## Test flight (firmware 0.11.9+, no scale needed)
 
-Parked, tethered, pilot switch on PID: press **Test** in the app. The drone calibrates, hops to its height and, after
-5 s, runs its tests by itself (firmware/src/mission.cpp, TEST_PLAN), then lands. About 40 s:
+Parked, tethered, pilot switch on PID (for fitting the simulator; the network can fly it too): **Steps test** in the app's ⋮ menu. The drone calibrates, hops to its height and, after
+5 s, runs its tests by itself (app: `stepsTest` in app/lib/core/test_flights.dart), then lands. About 40 s:
 
 | Part | What it does |
 |---|---|

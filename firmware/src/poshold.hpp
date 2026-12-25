@@ -10,4 +10,8 @@ void poshold_update(float dt);          // every loop, after the sticks and befo
 bool poshold_level(float *roll, float *pitch);
 // For the pilot network: speed and distance from the spot (forward, right), sees the floor, has a spot
 void poshold_state(float vel[2], float err[2], bool *view, bool *set);
+// Test part "go": the spot itself walks forward (m/s, below 0 = back), only while it has one. Where the spot is now: m forward of
+// the take-off, by the floor sensor
+void poshold_go(float speed);
+float poshold_spot(void);
 void poshold_blocked(void);             // the obstacle brake took over: forget the spot ahead

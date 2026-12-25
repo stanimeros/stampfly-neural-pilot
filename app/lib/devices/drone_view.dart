@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/robolink_device.dart';
+import '../core/test_flights.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'common.dart';
@@ -46,7 +47,7 @@ class _DroneViewState extends State<DroneView> {
     final steering = connected && (mode == 'FLY' || mode == 'LAND');
 
     final nn = d.telemetry['nn']; // null: firmware before 0.9.2, no switch
-    final test = d.telemetry['test']; // null: firmware before 0.11.9, no test flight; '1' during one
+    final test = d.telemetry['test']; // null: firmware before 0.11.9, no test flights; '1' while a part of one runs
 
     // Top bar, full width: back to the device list, status, the numbers, then the menu
     final topBar = HudPanel(
@@ -92,25 +93,26 @@ class _DroneViewState extends State<DroneView> {
               ],
             ),
           ),
-          // Test flight (fw 0.11.9+): the drone hops, runs its tests and lands by itself (PID flying).
+          // Test flights (planned in test_flights.dart): the drone hops, flies them and lands by itself.
           // Any stick or turn/up/down press takes over; Land and Kill work as always.
           if (test != null)
-            PopupMenuButton<String>(
+            PopupMenuButton<TestFlight>(
               icon: const Icon(Icons.more_vert, color: Hud.text),
               tooltip: 'More',
-              onSelected: (_) => d.control('test'),
+              onSelected: (t) => _confirmTest(t, nn == '1' ? 'Network' : 'PID'),
               itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'test',
-                  enabled: connected && mode == 'PARK' && nn != '1',
-                  child: Row(
-                    children: [
-                      const Icon(Icons.science, color: Hud.green),
-                      const SizedBox(width: 12),
-                      Text(nn == '1' ? 'Test flight (PID only)' : 'Test flight'),
-                    ],
+                for (final (t, icon) in [(stepsTest, Icons.science), (bedTest, Icons.bed)])
+                  PopupMenuItem(
+                    value: t,
+                    enabled: connected && mode == 'PARK',
+                    child: Row(
+                      children: [
+                        Icon(icon, color: Hud.green),
+                        const SizedBox(width: 12),
+                        Text(t.name),
+                      ],
+                    ),
                   ),
-                ),
               ],
             ),
         ],
@@ -208,6 +210,30 @@ class _DroneViewState extends State<DroneView> {
               ],
             ),
     );
+  }
+
+  /// How to set the test up, then Start.
+  Future<void> _confirmTest(TestFlight test, String pilot) async {
+    final start = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true, // landscape: little height
+        title: Text('${test.name} · $pilot'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final line in [...test.setup, 'Touch any control to take over'])
+              Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text('•  $line')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Start')),
+        ],
+      ),
+    );
+    if (start == true && mounted) await runTest(widget.device, test);
   }
 
   /// Speed over the floor from the floor sensor (fw 0.9.9+), arrows as seen from behind the drone.

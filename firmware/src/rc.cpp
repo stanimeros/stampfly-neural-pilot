@@ -121,6 +121,8 @@ static void handle_command(const std::string &cmd) {
     }
     if (cmd.rfind("c:", 0) == 0) {
         mission_request(cmd.substr(2).c_str());
+    } else if (cmd.rfind("t:", 0) == 0) {
+        mission_test_part(cmd.c_str() + 2);
     } else if (cmd.rfind("p:", 0) == 0) {
         size_t eq = cmd.find('=');
         if (eq == std::string::npos) return;

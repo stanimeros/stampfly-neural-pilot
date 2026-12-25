@@ -1,4 +1,4 @@
-"""Fits the simulator's motor and rotation numbers on a test flight (app Test button, fw 0.11.9+, black box at 100 Hz).
+"""Fits the simulator's motor and rotation numbers on a test flight (the app's Steps test, fw 0.11.9+, black box at 100 Hz).
 
     .venv/bin/python -m sim.fit_test_flight logs/blackbox/v11/flight-0001.csv [more flights...]
 

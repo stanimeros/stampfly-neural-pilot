@@ -46,4 +46,5 @@ Advertised name: `<Type>-<last 4 hex of MAC>`, e.g. `StampFly-1A2B`.
 | `hb` | Heartbeat. Any command also counts as one |
 | `c:<id>` | Run control `<id>` from the manifest, e.g. `c:land` |
 | `s:<x>,<y>,<z>[,<r>]` | Manual sticks, each -1..1: x right, y forward, z up, r turn right (optional, 0 if missing). Only if the manifest has `"sticks": true`. Sent instead of `hb`, so it is also the heartbeat |
+| `t:<kind>,<amount>,<ms>,<cycles>` | StampFly 0.11.20+: one part of a test flight, while flying. Kinds: `rest`, `climb`, `go` (metres forward), `home`, and the steps `thrust`, `roll`, `pitch`, `turn`, `roll_swing`, `pitch_swing`. Telemetry `test`: 1 = a part runs, 0 = none, -1 = stopped for this flight. The plans: `app/lib/core/test_flights.dart` |
 | `p:<key>=<value>` | Set param, e.g. `p:alt=0.4`. StampFly: `p:nn=1` the network flies, `p:nn=0` the PID (only while parked; PID at power-on; telemetry `nn` shows the current one) |

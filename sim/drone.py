@@ -102,6 +102,7 @@ class PosHold:
 
     def __init__(self, n):
         self.on = True
+        self.go, self.travel = np.zeros(n), np.zeros(n)  # test part "go": speed of the spot (m/s), how far forward the drone has come
         self.test = np.zeros((n, 2))  # roll, pitch (rad) the test flight adds on top (flight_control.cpp Test_roll/pitch)
         self.err, self.vel, self.int, self.true_err, self.acc = (np.zeros((n, 2)) for _ in range(5))
         self.set, self.view, self.blind_t = np.zeros(n, bool), np.zeros(n, bool), np.full(n, 9.0)
@@ -110,6 +111,7 @@ class PosHold:
         for a in (self.err, self.vel, self.int, self.true_err, self.acc):
             a[m] = 0
         self.set[m] = self.view[m] = False
+        self.go[m] = self.travel[m] = 0
         self.blind_t[m] = 9.0
 
     def update(self, s, dt):
@@ -129,10 +131,12 @@ class PosHold:
         self.set &= ~(pushed | ~self.view | low)
         self.set |= self.view & ~pushed & ~low & (np.hypot(*self.vel.T) < self.SET)
         real = np.stack([s.u, s.v], 1)
+        self.travel += self.vel[:, 0] * dt
         k = self.set[:, None]
-        self.err = np.where(k, np.clip(self.err - self.vel * dt, -self.REACH, self.REACH), 0.0)
-        self.true_err = np.where(k, self.true_err - real * dt, 0.0)  # for the reward and the critic, not on the drone
-        e = np.clip(self.P * self.err, -self.SPEED, self.SPEED) - self.vel
+        go = np.stack([np.where(self.set, self.go, 0.0), np.zeros(len(self.go))], 1)
+        self.err = np.where(k, np.clip(self.err + (go - self.vel) * dt, -self.REACH, self.REACH), 0.0)
+        self.true_err = np.where(k, self.true_err + (go - real) * dt, 0.0)  # for the reward and the critic, not on the drone
+        e = go + np.clip(self.P * self.err, -self.SPEED, self.SPEED) - self.vel
         works = (self.view & ~pushed & ~low)[:, None]
         self.int = np.where(works, np.clip(self.int + self.I * e * dt, -self.I_MAX, self.I_MAX), self.int)
         self.acc = np.where(low[:, None] | (not self.on), 0.0, np.where(works, self.V * e + self.int, self.int))

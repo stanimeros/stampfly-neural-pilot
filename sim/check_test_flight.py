@@ -1,8 +1,8 @@
-"""Does the simulator answer the test flight's steps like the real drone? (app Test button, fw 0.11.9+)
+"""Does the simulator answer the test flight's steps like the real drone? (the app's Steps test, fw 0.11.9+)
 
     .venv/bin/python -m sim.check_test_flight logs/blackbox/v11/flight-0001.csv [more flights...]
 
-The simulator flies the same steps (TEST_PLAN, as firmware/src/mission.cpp) through the simulated firmware PID, from the
+The simulator flies the same steps (PLAN, as stepsTest in app/lib/core/test_flights.dart) through the simulated firmware PID, from the
 same height and battery. For each part: the average response to one step, real and simulated, side by side:
   thrust  height change (cm) and push (-az - 1, g) after a +10% step
   roll    roll angle (deg) after a half-stick step, pitch the same, turn: heading change (deg) after a half turn button step
@@ -20,7 +20,7 @@ from sim.fit_test_flight import parts
 from sim.firmware_alt import FirmwareAlt
 from sim.firmware_ahrs import FirmwareAhrs
 
-# Same as TEST_PLAN in firmware/src/mission.cpp: (amplitude, phase s, cycles)
+# Same as stepsTest in app/lib/core/test_flights.dart: (amplitude, phase s, cycles)
 PLAN = {"thrust": (0.10, 0.3, 6), "roll": (0.16, 0.3, 4), "pitch": (0.16, 0.3, 4), "turn": (0.5, 0.5, 3),
         "roll_swing": (0.24, 0.6, 2), "pitch_swing": (0.24, 0.6, 2)}  # swings: fw 0.11.12+
 WINDOW = 0.6       # s of response after each step

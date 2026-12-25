@@ -96,7 +96,7 @@ def fly(seg, n=8, rot_noise=None, seed=1, k_flap=None):
 
 
 def main(fit=False):
-    # test flights (app Test button) fly steps that are not in the sticks: sim/check_test_flight.py compares those
+    # test flights (the app's Steps test) fly steps that are not in the sticks: sim/check_test_flight.py compares those
     flights = [f for f in fl.flight_files() if not parts(pathlib.Path(f))]
     def real_stats(f):
         d = load(f)

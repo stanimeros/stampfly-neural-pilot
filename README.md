@@ -11,8 +11,8 @@ phone app ──BLE──▶ drone: PID or network ──▶ 4 motors
 ```
 
 ## Status (2026-12-25)
-The network on the drone, **Condor-1**, has flown four times for real, over a bed too. On one of them a false laser reading made the
-safety net land it (fixed since).
+The network on the drone, **Condor-1**, has flown five times for real, over a bed too. Twice the safety net made it land: a false laser
+reading, and the edge of a bed read as sinking (both corrected; the second not flown yet).
 
 In the simulator, on 4608 flights it never saw:
 

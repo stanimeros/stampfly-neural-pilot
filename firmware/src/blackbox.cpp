@@ -133,7 +133,7 @@ void blackbox_sample(void) {
     s.m_rl    = duty8(RearLeft_motor_duty);
     s.sx      = stick8(Stick_input[0]);
     s.sy      = stick8(Stick_input[1]);
-    s.sz      = stick8(Stick_input[2]);
+    s.sz      = stick8(Stick_input[2] + Test_climb);
     s.sr       = stick8(Stick[RUDDER]);
     s.ax       = clamp16(Accel_x * 1000.0f);
     s.ay       = clamp16(Accel_y * 1000.0f);

@@ -58,6 +58,9 @@ abstract class RoboLinkDevice extends ChangeNotifier {
     }
   }
 
+  /// One part of a test flight (test_flights.dart).
+  Future<void> testPart(String command) => send(command);
+
   /// Set a parameter. The device confirms it in its telemetry or with an event.
   Future<void> setParam(String key, Object value) => send('p:$key=$value');
 

@@ -1014,7 +1014,7 @@ void angle_control(void) {
         static uint16_t brake_loops = 0;
         if (Mode != FLIGHT_MODE) state = 0;
         if (Mode == FLIGHT_MODE) {
-            const float z                = Stick_input[2];  // -1..1 from the app
+            const float z                = Stick_input[2] + Test_climb;  // -1..1 from the app; or a test's climb
             if (fabsf(z) >= 0.2f) {
                 state     = 1;
                 Z_dot_ref = PILOT_VZ_MPS * z;

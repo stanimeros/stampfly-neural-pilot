@@ -40,8 +40,8 @@ static nn::In inputs(void) {
     s.dt        = Interval_time;
     s.landing   = Mode == AUTO_LANDING_MODE;
     s.take_alt  = Take_alt;
-    s.stick_z   = Stick_input[2];
-    s.stick_r   = Stick[RUDDER];
+    s.stick_z   = Stick_input[2] + Test_climb;
+    s.stick_r   = Stick[RUDDER] + Test_yaw;
     s.roll_ref  = Roll_angle_reference;  // the sticks', or position hold's with them centred (as in training)
     s.pitch_ref = Pitch_angle_reference;
     s.roll = Roll_angle, s.pitch = Pitch_angle, s.yaw = Yaw_angle;
@@ -105,4 +105,8 @@ void nn_pilot_update(void) {
     supervise();
 }
 
-void nn_pilot_duty(float duty[4]) { nn::Core::duty(Core.out, hover_duty(Voltage), duty); }
+void nn_pilot_duty(float duty[4]) {
+    const float hover = hover_duty(Voltage);
+    nn::Core::duty(Core.out, hover, duty);
+    for (int k = 0; k < 4; k++) duty[k] += Test_step * hover;  // thrust test steps, on top as for the PID
+}

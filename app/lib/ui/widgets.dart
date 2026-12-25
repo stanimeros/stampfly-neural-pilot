@@ -69,16 +69,16 @@ class Readout extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: Hud.label()),
+        Text(label, style: Hud.label().copyWith(fontSize: 10)),
         const SizedBox(height: 2),
         Row(
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
           children: [
-            Text(value, style: Hud.value(color: color)),
+            Text(value, style: Hud.value(size: 15, color: color)),
             if (unit != null) ...[
               const SizedBox(width: 3),
-              Text(unit!, style: Hud.label()),
+              Text(unit!, style: Hud.label().copyWith(fontSize: 10)),
             ],
           ],
         ),

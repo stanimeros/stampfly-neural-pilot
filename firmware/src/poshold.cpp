@@ -32,12 +32,13 @@ volatile bool Holding = false;
 static float Err[2], Vel[2], Int[2];  // forward, right
 static bool Set = false, Fault = false, View = false;
 static float Centred_s = 0.0f, Fast_s = 0.0f;
+static float Go = 0.0f, Travel = 0.0f;  // test part "go": speed of the spot; how far forward the drone has come
 static float Steady_s = 0.0f, Level_s = 0.0f, Level_sum[2];
 
 void poshold_start(void) {
     for (int k = 0; k < 2; k++) Err[k] = Vel[k] = Int[k] = 0.0f;
     Set = Fault = View = false;
-    Centred_s = Fast_s = 0.0f;
+    Centred_s = Fast_s = Go = Travel = 0.0f;
     Steady_s = Level_s = Level_sum[0] = Level_sum[1] = 0.0f;
 }
 
@@ -54,6 +55,9 @@ void poshold_state(float vel[2], float err[2], bool *view, bool *set) {
     *view = on && View;
     *set  = on && Set;
 }
+
+void poshold_go(float speed) { Go = speed; }
+float poshold_spot(void) { return Travel + Err[0]; }
 
 void poshold_blocked(void) {
     if (Err[0] > 0) Err[0] = 0.0f;
@@ -90,6 +94,8 @@ void poshold_update(float dt) {
     if (!view)
         for (int k = 0; k < 2; k++) Vel[k] -= Vel[k] * fminf(dt * 2.0f, 1.0f);
 
+    Travel += Vel[0] * dt;
+
     Centred_s         = pushed ? 0.0f : Centred_s + dt;
     if (pushed || !view || Clearance < HOLD_MIN_M) {
         Set    = false;
@@ -108,8 +114,9 @@ void poshold_update(float dt) {
         }
         if (!Set && speed < HOLD_SET) Set = true;
         for (int k = 0; k < 2; k++) {
-            if (Set) Err[k] = constrain(Err[k] - Vel[k] * dt, -HOLD_REACH, HOLD_REACH);
-            const float e = constrain(HOLD_P * Err[k], -HOLD_SPEED, HOLD_SPEED) - Vel[k];
+            const float go = Set && k == 0 ? Go : 0.0f;
+            if (Set) Err[k] = constrain(Err[k] + (go - Vel[k]) * dt, -HOLD_REACH, HOLD_REACH);
+            const float e = go + constrain(HOLD_P * Err[k], -HOLD_SPEED, HOLD_SPEED) - Vel[k];
             Int[k]        = constrain(Int[k] + HOLD_I * e * dt, -HOLD_I_MAX, HOLD_I_MAX);
             acc[k]        = HOLD_V * e + Int[k];
         }

@@ -51,10 +51,10 @@ class Surface {
         const bool sharp = deep || slid || (ready && follow == 0 && (fabsf(jump) > EDGE || lost)) || fabsf(jump) > TOO_FAR;
         const bool on    = follow > 0;
         // The edge began a reading or two before the catch (0.10 m, just not an edge, then 0.18: v11 flight 13): that part went
-        // into height and speed as a climb, so it is taken back
+        // into height and speed as a climb, so it is taken back. However small: slices of 4 cm read as sinking stopped v11 flight 15
         const bool step = sharp && !slid && !deep && !lost && !on;
-        const bool part = step && fabsf(past[0]) > PART && (past[0] > 0) == (jump > 0);
-        const bool more = part && fabsf(past[1]) > PART && (past[1] > 0) == (jump > 0);
+        const bool part = step && past[0] * jump > 0;
+        const bool more = part && past[1] * jump > 0;
         const float back = slid ? pushed[0] + pushed[1] : (part ? pushed[0] : 0.0f) + (more ? pushed[1] : 0.0f);
         const float all  = jump + (part ? past[0] + pushed[0] * T : 0.0f) + (more ? past[1] + pushed[1] * 2 * T : 0.0f);
         off -= slid ? s3 : (sharp || on ? all : 0.0f);
@@ -79,7 +79,7 @@ class Surface {
    private:
     static constexpr int RING = 40, LATE = 30;  // loops (~330 Hz): the ToF is 0.09 s late against the unfiltered accelerometer
     static constexpr int FOLLOW = 3, SETTLE = 12;
-    static constexpr float EDGE = 0.10f, EDGE3 = 0.16f, PART = 0.04f, NEAR = 0.15f, GAP = 0.45f, KH = 0.6f, KV = 5.0f, KB = 1.0f, BIAS_MAX = 1.5f, TOO_FAR = 0.25f, MOST = 2.5f;
+    static constexpr float EDGE = 0.10f, EDGE3 = 0.16f, NEAR = 0.15f, GAP = 0.45f, KH = 0.6f, KV = 5.0f, KB = 1.0f, BIAS_MAX = 1.5f, TOO_FAR = 0.25f, MOST = 2.5f;
     static constexpr int FAR_N = 3;
     static float clip(float x, float m) { return x > m ? m : (x < -m ? -m : x); }
     float floor = 0;  // the lowest `off` can be: 0 = the floor it took off from

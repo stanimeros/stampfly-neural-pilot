@@ -19,6 +19,7 @@ Checks against the real drone, always with the firmware's PID flying:
 .venv/bin/python -m sim.check_flights                     # logged flights (not test flights): tilt, rotation, stick following, height hold
 .venv/bin/python -m sim.check_test_flight logs/blackbox/v11/flight-0001.csv   # the test flight's steps, real vs sim
 .venv/bin/python -m sim.fit_test_flight logs/blackbox/v11/flight-0001.csv     # thrust vs duty and motor lag from a test flight
+.venv/bin/python -m sim.check_app_tests nn/out/condor-1/condor-1.zip  # the app's bed and steps tests, PID and network
 .venv/bin/python -m sim.check_surface                     # the drone's edge check on every logged flight
 ```
 
