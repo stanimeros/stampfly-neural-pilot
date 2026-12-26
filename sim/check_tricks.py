@@ -76,9 +76,10 @@ def spin(R, w, h):
     return R @ (np.eye(3) + np.sin(a)[:, None, None] * K + (1 - np.cos(a))[:, None, None] * (K @ K))
 
 
-def fly(kind, n=1000, volts=(3.8, 4.0), z0=1.0, speed=0.0, seed=1, spread=True, after=3.0, hover_off=0.0, tof=True):
+def fly(kind, n=1000, volts=(3.8, 4.0), z0=1.0, speed=0.0, seed=1, spread=True, after=3.0, hover_off=0.0, tof=True, coast=1.0):
     """Hovers 5 s (so the PID learns its thrust), does the trick, holds again. speed: m/s forward before it.
-    To break it on purpose: hover_off, error of the learned hover thrust (share); tof False, no height sensor from the start of the trick."""
+    To break it on purpose: hover_off, error of the learned hover thrust (share); tof False, no height sensor from the start of the trick;
+    coast, how many times slower the propellers slow down than speed up (the real roll, v11 flight 29, lost less height than expected)."""
     r = np.random.default_rng(seed)
     U = lambda a, b, m, *k: r.uniform(a, b, (n, *k)) if spread else np.full((n, *k), float(m))
     d_rp = U(0, 8, 3)
@@ -100,6 +101,7 @@ def fly(kind, n=1000, volts=(3.8, 4.0), z0=1.0, speed=0.0, seed=1, spread=True, 
     past, tof_at, tof_was, hits = np.full((60, n), z0, float), r.integers(0, 14, n), np.full(n, -1.0), np.zeros(n)
     hover_err, late = hover_off + U(-.02, .02, 0), r.integers(24, 40, n)  # left in the learned hover thrust; loops the height sensor is late
     floor, lost, weak, lo, hi, peak, g_most = (np.zeros(n) for _ in range(7))
+    miss = np.zeros(n)  # m really higher than believed at the end of the turn
     lo[:], pre, tr, took = 9, int(5 / DT), [], np.full(n, np.nan)
     for k in range(pre + int((2.0 + after) / DT)):
         t, hov, z, vz = (k - pre) * DT, hover_duty(volt), -x[:, 2], -v[:, 2]
@@ -147,7 +149,8 @@ def fly(kind, n=1000, volts=(3.8, 4.0), z0=1.0, speed=0.0, seed=1, spread=True, 
         now, volt = buf[delay + 1, np.arange(n)], v_oc - r_bat * np.maximum(d.mean(1) - .6, 0) * 4
         for _ in range(SUB):
             h = DT / SUB
-            u += (now * volt[:, None] - u) * h / tau[:, None]
+            du = now * volt[:, None] - u
+            u += du * h / (tau[:, None] * np.where(du < 0, coast, 1))
             f = k_mot * np.maximum(u / (hover_duty(volt) * volt * u_h)[:, None], 0) ** ex[:, None] / 4
             F, (fr, fl, rr, rl) = f.sum(1), f.T
             noise += (r.normal(0, 1, (n, 3)) * [48, 48, 20] - noise) * h / .05
@@ -171,12 +174,14 @@ def fly(kind, n=1000, volts=(3.8, 4.0), z0=1.0, speed=0.0, seed=1, spread=True, 
             floor = np.maximum(floor, -x[:, 2] < .05)
             lo, hi, peak = np.where(up, np.minimum(lo, -x[:, 2]), lo), np.where(up, np.maximum(hi, -x[:, 2]), hi), np.maximum(peak, np.abs(w).max(1))
             g_most = np.maximum(g_most, np.linalg.norm(felt, axis=1) / G * busy)
+        if t >= 0:
+            miss = np.where(busy & (stage == 2) & (since < .02), -x[:, 2] - out[5], miss)
         if t >= -.6 and k % 3 == 0:
             tr.append(np.concatenate([x, R.reshape(n, 9), d, floor[:, None], np.full((n, 1), t), -v[:, 2:3]], 1))
     nose = np.degrees(np.arctan2(R[:, 1, 0], R[:, 0, 0]))
     off = np.abs((nose - (180 if kind == "koiogran" else 0) + 180) % 360 - 180)
     ok = (floor == 0) & (lost == 0) & (weak == 0) & (hits == 0) & np.isfinite(took) & (R[:, 2, 2] > .94) & (np.abs(v[:, 2]) < .6) & (off < 20)
-    return dict(ok=ok, floor=floor > 0, lost=lost > 0, weak=weak > 0, hits=hits > 0, lo=lo, hi=hi, off=off, peak=np.degrees(peak), took=took, g=g_most, fit=fit, tr=np.array(tr))
+    return dict(ok=ok, floor=floor > 0, lost=lost > 0, weak=weak > 0, hits=hits > 0, lo=lo, hi=hi, off=off, peak=np.degrees(peak), took=took, miss=miss, g=g_most, fit=fit, tr=np.array(tr))
 
 
 def report(name, q):
