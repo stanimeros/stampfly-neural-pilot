@@ -20,6 +20,7 @@ bool mission_testing(void);                       // a test part is running
 extern volatile float Test_climb;                  // test part "climb": its up button, 1 (0 otherwise)
 extern volatile float Test_step, Test_roll, Test_pitch, Test_yaw;  // test flight steps (0 otherwise): thrust part of hover, stick units, turn button
 void mission_set_param(const char *key, float v);  // "alt" | "hover" | "nn" (1 = network flies, 0 = PID)
+void mission_kill(const char *reason);             // motors off now
 void mission_manual_input(void);                  // a non-zero stick arrived: no hop timer
 int mission_telemetry(char *buf, size_t len);     // one telemetry line, returns length
 

@@ -27,7 +27,7 @@ class SimulatedDrone extends RoboLinkDevice {
   Future<void> connect() async {
     setState(LinkState.connecting);
     await Future<void>.delayed(const Duration(milliseconds: 600));
-    manifest = const Manifest(type: 'stampfly', name: 'Drone (sim)', firmware: 'sim', heartbeatMs: 0, sticks: true);
+    manifest = const Manifest(type: 'stampfly', name: 'Drone (sim)', firmware: 'sim', heartbeatMs: 0, sticks: true, controls: {'roll'});
     setState(LinkState.connected);
     appEvent('connected to simulator');
     _loop = Timer.periodic(const Duration(milliseconds: 100), (_) => _step(0.1));
@@ -121,6 +121,8 @@ class SimulatedDrone extends RoboLinkDevice {
       case 'c:land' when _mode == 'FLY':
         _log('W', 'auto land: land command');
         _setMode('LAND');
+      case 'c:roll' when _mode == 'FLY':
+        _log('I', 'roll: done');
       case 'c:kill':
         if (_mode == 'PARK' && _modeTime < 0.5) return; // repeats of the same kill
         _log('E', 'KILL: kill command');

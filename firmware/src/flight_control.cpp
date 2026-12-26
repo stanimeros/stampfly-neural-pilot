@@ -48,6 +48,7 @@
 #include "wifi_cli.hpp"
 #include "blackbox.hpp"
 #include "nn_pilot.hpp"
+#include "trick.hpp"
 
 // モータPWM出力Pinのアサイン
 // Motor PWM Pin
@@ -222,6 +223,8 @@ volatile float Alt_ref = Alt_ref0;
 uint8_t ahrs_reset_flag      = 0;
 uint8_t last_ahrs_reset_flag = 0;
 
+static float Yaw_hold = 0.0f;  // rad: where the nose should point
+
 // Function declaration
 void init_pwm();
 void control_init();
@@ -236,7 +239,6 @@ volatile int8_t Motor_test = -1;     // motor under bench test (0 FR, 1 FL, 2 RR
 volatile float Motor_test_duty = 0;
 uint8_t judge_mode_change(void);
 uint8_t get_arming_button(void);
-uint8_t get_flip_button(void);
 void reset_rate_control(void);
 void reset_angle_control(void);
 uint8_t auto_landing(void);
@@ -443,119 +445,16 @@ void loop_400Hz(void) {
     // End of Loop_400Hz function
 }
 
+// The maker's flip counted loops of a 400 Hz it never reached, and turned every drone a different angle. See trick.hpp
 void flip(void) {
-    float domega;
-    float flip_delay;
-    uint16_t flip_step;
-
     Control_period = Interval_time;
     Led_color      = FLIPCOLOR;
-
-    // Judge Mode change
-    if (judge_mode_change() == 1) Mode = AUTO_LANDING_MODE;
-    if (rc_isconnected() == 0) Mode = AUTO_LANDING_MODE;
-    if (OverG_flag == 1) Mode = PARKING_MODE;
-
-    // Flip parameter set
-    Flip_time            = 0.4;
-    Pitch_rate_reference = 0.0;
-    domega               = 0.00217f * 8.0 * PI / Flip_time / Flip_time;  // 25->22->23->225->222->221->220
-    flip_delay           = 180;
-    flip_step            = (uint16_t)(Flip_time / 0.0025f);
-    T_flip               = get_trim_duty(Voltage) * BATTERY_VOLTAGE;
-
-    // Flip Sequence
-    if (Flip_counter < flip_delay)  // 一時的な上昇
-    {
-        Flip_flag = 1;
-        if (Voltage > 3.8)
-            Thrust_command = T_flip + 0.17 * BATTERY_VOLTAGE;
-        else
-            Thrust_command = T_flip + 0.15 * BATTERY_VOLTAGE;
-        // Angle Control
-        Roll_angle_command  = 0.0;
-        Pitch_angle_command = 0.0;
-        angle_control();
-        // Rate Control
-        Yaw_rate_command = 0.0;
-        rate_control();
-        Flip_counter++;
-    } else if (Flip_counter < (flip_step / 4 + flip_delay))  // 宙返り開始(0deg-90deg)
-    {
-        Flip_flag      = 2;
-        Thrust_command = T_flip * 0.3f;  // 1.05//0.4
-        // Rate Control
-        Roll_rate_reference = Roll_rate_reference + domega;
-        Pitch_rate_command  = 0.0;
-        Yaw_rate_command    = 0.0;
-        rate_control();
-        Flip_counter++;
-    } else if (Flip_counter < (2 * flip_step / 4 + flip_delay))  // 宙返り(90deg-180deg)
-    {
-        Flip_flag      = 3;
-        Thrust_command = T_flip * 0.15f;  // 1.0//0.2
-        // Rate Control
-        Roll_rate_reference = Roll_rate_reference + domega;
-        Pitch_rate_command  = 0.0f;
-        Yaw_rate_command    = 0.0f;
-        rate_control();
-        Flip_counter++;
-    } else if (Flip_counter < (3 * flip_step / 4 + flip_delay))  // 宙返り(180deg-270deg)
-    {
-        Flip_flag      = 4;
-        Thrust_command = T_flip * 0.15f;  // 1.0//0.2
-        // Rate Control
-        Roll_rate_reference = Roll_rate_reference - domega;
-        Pitch_rate_command  = 0.0f;
-        Yaw_rate_command    = 0.0f;
-        rate_control();
-        Flip_counter++;
-    } else if (Flip_counter < (flip_step + flip_delay))  // 宙返り(270deg-360deg)
-    {
-        Flip_flag      = 5;
-        Thrust_command = T_flip * 1.0f;
-        // Rate Control
-        Roll_rate_reference = Roll_rate_reference - domega;
-        Pitch_rate_command  = 0.0f;
-        Yaw_rate_command    = 0.0f;
-        rate_control();
-        Flip_counter++;
-    } else if (Flip_counter < (flip_step + flip_delay + 10))  // 元に戻す準備
-    {
-        Flip_flag = 6;
-        if (Ahrs_reset_flag == 0) {
-            Ahrs_reset_flag = 1;
-            ahrs_reset();
-        }
-        Thrust_command = T_flip + 0.18f * BATTERY_VOLTAGE;
-        // Rate Control
-        Roll_rate_reference = 0.0f;
-        Pitch_rate_command  = 0.0f;
-        Yaw_rate_command    = 0.0f;
-        rate_control();
-
-        // Angle PID Reset
-        phi_pid.reset();
-        theta_pid.reset();
-
-        Flip_counter++;
-    } else if (Flip_counter < (flip_step + flip_delay + 200))  // 連続Flipの抑制
-    {
-        Flip_flag = 0;
-        // Get command
-        get_command();
-        // Angle Control
-        angle_control();
-        // Rate Control
-        rate_control();
-        Flip_counter++;
-    } else {
-        // Return to Flight Mode
-        Flip_flag       = 0;
-        Ahrs_reset_flag = 0;
-        Flip_counter    = 0;
-        Mode            = FLIGHT_MODE;
+    if (OverG_flag == 1) {
+        Mode = PARKING_MODE;
+        return;
     }
+    trick_update();
+    if (Mode != PARKING_MODE) rate_control();
 }
 
 uint8_t judge_mode_change(void) {
@@ -723,21 +622,14 @@ void get_command(void) {
     // Yaw control: heading hold. The turn buttons (Stick[RUDDER]) turn at YAW_TURN_RATE; released, the nose
     // locks on where it points and a bump gets turned back. Stock only damped the turn rate, so the nose
     // wandered +-10 deg (black box flight 12). Gyro-only heading: drifts a few deg per minute.
-    static float yaw_hold = 0.0f;
     if (Yaw_angle_command != 0.0f || Thrust_command / BATTERY_VOLTAGE < Motor_on_duty_threshold) {
-        yaw_hold           = Yaw_angle;
+        Yaw_hold           = Yaw_angle;
         Yaw_rate_reference = YAW_TURN_RATE * Yaw_angle_command;
     } else {
-        float yaw_err = yaw_hold - Yaw_angle;
+        float yaw_err = Yaw_hold - Yaw_angle;
         while (yaw_err > PI) yaw_err -= 2.0f * PI;
         while (yaw_err < -PI) yaw_err += 2.0f * PI;
         Yaw_rate_reference = constrain(YAW_HOLD_KP * yaw_err, -YAW_HOLD_MAX_RATE, YAW_HOLD_MAX_RATE);
-    }
-
-    // flip button check
-    if (Flip_flag == 0 /*&& Throttle_control_mode == 0*/) {
-        Flip_flag = get_flip_button();
-        if (Flip_flag == 1) Mode = FLIP_MODE;
     }
 }
 
@@ -959,6 +851,13 @@ void reset_attitude_pids(void) {
     r_pid.reset();
 }
 
+// After a trick: the angle loops start from zero; the height loops stood still and go on from where they were
+void trick_handover(void) {
+    phi_pid.reset();
+    theta_pid.reset();
+    Yaw_hold = Yaw_angle;
+}
+
 // The climb-speed loop too, as the landing uses it: v10 flight 4 held 0.3 m above the PID's target, the loop wound
 // to "down", and the landing started on the 85% thrust floor (motors 164 -> 138) and fell at 0.9 m/s. Cleared, it starts
 // on hover_duty(), which matched the real hover there (161 vs 161).
@@ -1105,24 +1004,6 @@ uint8_t get_arming_button(void) {
             chatta = -10;
             state  = 0;
         }
-    }
-    return state;
-}
-
-uint8_t get_flip_button(void) {
-    static int8_t chatta = 0;
-    uint8_t state;
-
-    state = 0;
-    if ((int)Stick[BUTTON_FLIP] == 1) {
-        chatta++;
-        if (chatta > 10) {
-            chatta = 0;
-            state  = 1;
-        }
-    } else {
-        chatta = 0;
-        state  = 0;
     }
     return state;
 }

@@ -84,6 +84,7 @@ class Alt_kalman {
     Alt_kalman();
     void update(float z_sens, float accel, float h);
     void set_vel(float v);
+    void set(float z, float v) { altitude = Altitude = z, velocity = Velocity = v; }  // bias and P stay
     void reset(void);
 };
 

@@ -72,6 +72,7 @@ void set_duty_rr(float duty);
 void set_duty_rl(float duty);
 float hover_duty(float voltage);  // hover thrust duty at this battery voltage
 void reset_attitude_pids(void);  // clears the roll/pitch/yaw PIDs (not height), for the takeover from the pilot network
+void trick_handover(void);       // after a trick: angle PIDs cleared, the nose stays where it points
 void reset_climb_pid(void);      // clears the climb-speed PID the landing uses, same takeover
 
 // グローバル変数

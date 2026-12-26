@@ -17,6 +17,14 @@ class Surface {
         h = last = raw;
     }
 
+    // After a trick, when nobody watched the surface: a first reading, with height and climb speed as the trick has them.
+    // Within TOO_FAR of what it expects it is the same surface
+    void resume(float raw, float z, float climb) {
+        const float keep = floor, bias = b, was = fabsf(raw + off - z) < TOO_FAR ? off : z - raw;
+        reset(raw);
+        floor = keep, b = bias, off = was > keep ? was : keep, h = raw + off, v = climb, air = SETTLE + 4;
+    }
+
     // Every loop. acc: m/s^2 up, 0 hovering, unfiltered
     void push(float acc, float dt) {
         pos       = (pos + 1) % RING;

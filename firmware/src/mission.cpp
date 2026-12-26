@@ -10,7 +10,7 @@
 // Test flights: planned in the app, which sends the parts one by one after a Hop (see mission_test_part).
 // Any pilot input ends them; Land and Kill work as always.
 // Failsafes, checked every loop (400 Hz):
-//   kill command or tilt > TILT_KILL_DEG     -> motors off immediately
+//   kill command or tilt > TILT_KILL_DEG     -> motors off immediately (the tilt not during a trick, trick.cpp)
 //   land command, link lost, hop finished,
 //   above CEILING_M, or battery low          -> automatic landing
 #include "flow.hpp"
@@ -25,11 +25,13 @@
 #include "blackbox.hpp"
 #include "baro.hpp"
 #include "nn_pilot.hpp"
+#include "trick.hpp"
 
 #define REQ_NONE    0
 #define REQ_TAKEOFF 1
 #define REQ_LAND    2
 #define REQ_KILL    3
+#define REQ_ROLL    4
 
 #define CLIMB_MS           3000
 #define TILT_KILL_DEG      60.0f
@@ -38,7 +40,7 @@
 // landing then saw 'touched down' and cut the motors at height). The barometer is independent of the ToF.
 #define TOF_FRESH_MS       200   // takeoff needs a bottom ToF reading this recent
 #define TOF_STALE_MS       300   // in flight, no reading for this long -> land (not trusting the ToF's touchdown)
-#define BARO_CEILING_M     2.5f  // barometer says this far above the takeoff point -> land (see baro_climb_m)
+#define BARO_CEILING_M     3.5f  // barometer says this far above the takeoff point -> land (see baro_climb_m)
 #define TOUCHDOWN_M        0.12f  // pilot going down and this close to whatever is below -> land on it
 #define TOUCHDOWN_LOOPS    100    // for 0.25 s
 #define FRONT_STOP_MM      250   // kept free ahead, as CLEARANCE_MIN_M below
@@ -145,6 +147,8 @@ static void kill(const char *reason) {
     Calibrated_ms = 0;
     link_log('E', "KILL: %s", reason);
 }
+
+void mission_kill(const char *reason) { kill(reason); }
 
 bool Land_routine = false;  // the pilot's land command, the hop timer or a touchdown: the network may land it itself
 
@@ -282,6 +286,8 @@ void mission_request(const char *id) {
         if (Request != REQ_KILL) Request = REQ_LAND;
     } else if (strcmp(id, "takeoff") == 0) {
         if (Request == REQ_NONE) Request = REQ_TAKEOFF;
+    } else if (strcmp(id, "roll") == 0) {
+        if (Request == REQ_NONE) Request = REQ_ROLL;
     } else
         link_log('W', "unknown control '%s'", id);
 }
@@ -470,6 +476,11 @@ bool mission_takeoff_pending(void) { return Takeoff_pending; }
 void mission_update(void) {
     uint8_t req = __atomic_exchange_n(&Request, (uint8_t)REQ_NONE, __ATOMIC_SEQ_CST);
     test_update();
+    trick_watch();
+    static bool land_after = false;  // Land pressed during a trick: once it is level again
+    if (Mode == FLIP_MODE && req == REQ_LAND) land_after = true;
+    if (Mode == FLIGHT_MODE && land_after) req = req == REQ_KILL ? req : REQ_LAND;
+    if (Mode != FLIP_MODE) land_after = false;
     bool airborne = (Mode == FLIGHT_MODE) || (Mode == AUTO_LANDING_MODE) || (Mode == FLIP_MODE);
 
     // Land or kill while calibrating before a hop: cancel the takeoff, let the calibration finish
@@ -482,7 +493,7 @@ void mission_update(void) {
 
     if (req == REQ_KILL) {
         kill("kill command");
-    } else if (airborne && tilt_deg() > TILT_KILL_DEG) {
+    } else if (airborne && Mode != FLIP_MODE && tilt_deg() > TILT_KILL_DEG) {
         kill("tilt over 60 deg");
     } else if (Mode == FLIGHT_MODE) {
         if (req == REQ_LAND)
@@ -494,11 +505,13 @@ void mission_update(void) {
         else if (!tof_fresh(TOF_STALE_MS))
             land("height sensor silent");
         else if (baro_climb_m() > BARO_CEILING_M)
-            land("barometer: over 2.5 m above takeoff");
+            land("barometer: over 3.5 m above takeoff");
         else if (touchdown())
             land("touched down");
         else if (Under_voltage_flag >= UNDER_VOLTAGE_COUNT)
             land("battery low");
+        else if (req == REQ_ROLL && trick_start())
+            Manual = true;  // no hop timer after it
     } else if (req == REQ_TAKEOFF) {
         if (Mode != PARKING_MODE)
             link_log('W', "takeoff refused: not parked (%s)", mode_name(Mode));
@@ -578,8 +591,8 @@ void mission_update(void) {
 
     if (Mode != Last_mode) {
         // The stock code cuts the motors on its own when acceleration goes over 2 g (a jolt)
-        if (Mode == PARKING_MODE && (Last_mode == FLIGHT_MODE || Last_mode == AUTO_LANDING_MODE) && OverG_flag)
-            Calibrated_ms = 0, link_log('E', "motors cut: jolt over 2 g (stock over-G protection)");
+        if (Mode == PARKING_MODE && (Last_mode == FLIGHT_MODE || Last_mode == AUTO_LANDING_MODE || Last_mode == FLIP_MODE) && OverG_flag)
+            Calibrated_ms = 0, link_log('E', "motors cut: jolt (stock over-G protection)");
         else if (Mode == PARKING_MODE && Last_mode == AUTO_LANDING_MODE && Calibrated_ms)  // a normal landing, not a kill
             level_learn();
         link_log('I', "mode %s -> %s (alt %.2f m, bat %.2f V)", Last_mode == 255 ? "-" : mode_name(Last_mode),

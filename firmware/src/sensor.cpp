@@ -31,6 +31,7 @@
 #include "tof.hpp"
 #include "flight_control.hpp"
 #include "rc.hpp"
+#include "trick.hpp"
 
 Madgwick Drone_ahrs;
 Alt_kalman EstimatedAltitude;
@@ -141,6 +142,15 @@ void test_voltage(void) {
 
 void ahrs_reset(void) {
     Drone_ahrs.reset();
+}
+
+float sensor_resume(float raw, float z, float climb) {
+    Below.resume(raw, z, climb);
+    Range       = raw * 1000.0f;
+    Tof_last_ms = millis();
+    EstimatedAltitude.set(raw + Below.off, climb);
+    for (int i = 0; i < 20; i++) alt_filter.update(raw + Below.off, 0.0025f);
+    return Below.off;
 }
 
 void ahrs_set_gain(float beta) {
@@ -303,7 +313,7 @@ float sensor_read(void) {
         Below.push(-(Accel_z_raw - Accel_z_offset) * cosf(Roll_angle) * cosf(Pitch_angle) * 9.81f, sens_interval);
 
         if (dcnt > interval) {
-            if (ToF_bottom_data_ready_flag) {
+            if (ToF_bottom_data_ready_flag && !trick_blind()) {
                 dcnt                       = 0u;
                 old_alt_time               = alt_time;
                 alt_time                   = micros() * 1.0e-6;
@@ -316,11 +326,12 @@ float sensor_read(void) {
                 prof_mark(PROF_TOF_BOTTOM, bt);
                 // In the air 0 (nothing in range) is no reading. It counted as one: the "height sensor silent" landing
                 // never came, the height froze and the drone went up to the ceiling (v10 flight 8)
-                const bool in_air = Mode == FLIGHT_MODE || Mode == AUTO_LANDING_MODE;
+                const bool trick  = Mode == FLIP_MODE;
+                const bool in_air = Mode == FLIGHT_MODE || Mode == AUTO_LANDING_MODE || trick;
                 if (!in_air) Tof_last_ms = millis();
                 // Front ToF: every cycle while parked (stock), about 10 Hz in flight (obstacle stop)
                 static uint8_t front_cnt = 0;
-                if (Mode == PARKING_MODE || ++front_cnt >= 3) {
+                if (Mode == PARKING_MODE || (!trick && ++front_cnt >= 3)) {
                     front_cnt     = 0;
                     const uint32_t ft = micros();
                     RawRangeFront     = tof_front_get_range();
@@ -352,7 +363,10 @@ float sensor_read(void) {
                 }
 
                 // Did the surface below change?
-                if (!in_air) {
+                if (trick) {
+                    Tof_last_ms = millis();
+                    trick_height(RawRange / 1000.0f, Below.off);
+                } else if (!in_air) {
                     Below.reset(Range / 1000.0f);
                 } else {
                     static float off_was = 0.0f;
@@ -370,13 +384,15 @@ float sensor_read(void) {
 
         Clearance = (float)Range / 1000.0f;
         Altitude  = alt_filter.update((float)Range / 1000.0f + Below.off, Interval_time);
-        if (first_flag == 1)
+        if (Mode == FLIP_MODE)
+            EstimatedAltitude.set(trick_z(), trick_vz());
+        else if (first_flag == 1)
             EstimatedAltitude.update(Altitude, Az, Interval_time);
         else
             first_flag = 1;
         Altitude2 = EstimatedAltitude.Altitude;
         // MAX_ALTを超えたら高度下げる（自動着陸）
-        if ((Altitude2 > ALT_LIMIT && Alt_flag >= 1 && Flip_flag == 0) || RawRange == 0)
+        if ((Altitude2 > ALT_LIMIT && Alt_flag >= 1 && Flip_flag == 0) || (RawRange == 0 && Mode != FLIP_MODE))
             Range0flag++;
         else
             Range0flag = 0;
@@ -388,7 +404,7 @@ float sensor_read(void) {
     // Accel fail safe
     acc_norm = sqrt(Accel_x * Accel_x + Accel_y * Accel_y + Accel_z_d * Accel_z_d);
     Acc_norm = acc_filter.update(acc_norm, Control_period);
-    if (Acc_norm > 2.0) {
+    if (Acc_norm > (Mode == FLIP_MODE ? 4.0f : 2.0f)) {  // a trick feels up to 1.8 g (sim)
         OverG_flag = 1;
         if (Over_g == 0.0) Over_g = acc_norm;
     }

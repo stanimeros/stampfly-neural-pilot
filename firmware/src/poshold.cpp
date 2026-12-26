@@ -42,6 +42,12 @@ void poshold_start(void) {
     Steady_s = Level_s = Level_sum[0] = Level_sum[1] = 0.0f;
 }
 
+void poshold_resume(const float vel[2]) {
+    for (int k = 0; k < 2; k++) Err[k] = 0.0f, Vel[k] = vel[k];
+    Set       = false;
+    Centred_s = Fast_s = Steady_s = 0.0f;
+}
+
 bool poshold_level(float *roll, float *pitch) {
     if (Fault || Level_s < LEVEL_FOR_S) return false;
     *pitch = -Level_sum[0] / Level_s / 9.81f;  // forward = nose down

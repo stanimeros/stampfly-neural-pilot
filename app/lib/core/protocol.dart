@@ -19,12 +19,16 @@ class Manifest {
   /// The device takes manual stick input (`s:x,y,z`).
   final bool sticks;
 
+  /// Ids of the commands it knows (`c:id`).
+  final Set<String> controls;
+
   const Manifest({
     required this.type,
     required this.name,
     required this.firmware,
     required this.heartbeatMs,
     this.sticks = false,
+    this.controls = const {},
   });
 
   factory Manifest.parse(List<int> bytes) {
@@ -35,6 +39,7 @@ class Manifest {
       firmware: j['fw'] as String? ?? '?',
       heartbeatMs: (j['heartbeat_ms'] as num?)?.toInt() ?? 0,
       sticks: j['sticks'] == true,
+      controls: {for (final c in j['controls'] as List? ?? const []) '${c['id']}'},
     );
   }
 }

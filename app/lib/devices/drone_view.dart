@@ -44,7 +44,7 @@ class _DroneViewState extends State<DroneView> {
     final (status, color) = takingOff ? ('Taking off', Hud.cyan) : _status(mode, killed, connected);
     final flying = connected && mode == 'FLY';
     // While landing, tilt and turn still steer (the drone ignores up/down then): fw 0.5.2+
-    final steering = connected && (mode == 'FLY' || mode == 'LAND');
+    final steering = connected && (mode == 'FLY' || mode == 'LAND' || mode == 'FLIP');
 
     final nn = d.telemetry['nn']; // null: firmware before 0.9.2, no switch
     final test = d.telemetry['test']; // null: firmware before 0.11.9, no test flights; '1' while a part of one runs
@@ -150,6 +150,17 @@ class _DroneViewState extends State<DroneView> {
             ),
           ],
         ),
+        // Barrel roll (fw 0.12.0+), PID only. The drone refuses it, and says why, when too low or the battery is not fresh
+        if (d.manifest?.controls.contains('roll') == true) ...[
+          const SizedBox(height: 8),
+          GlowButton(
+            label: 'Roll',
+            icon: Icons.sync,
+            color: Hud.violet,
+            height: 48,
+            onPressed: flying && nn != '1' ? () => d.control('roll') : null,
+          ),
+        ],
         const SizedBox(height: 8),
         HoldButton(
           label: 'Kill',
@@ -263,6 +274,7 @@ class _DroneViewState extends State<DroneView> {
       'PARK' => ('Ready', Hud.green),
       'FLY' => ('Flying', Hud.cyan),
       'LAND' => ('Landing', Hud.amber),
+      'FLIP' => ('Rolling', Hud.violet),
       'CAL' || 'INIT' => ('Calibrating', Hud.violet),
       'PREP' => ('Preparing', Hud.violet), // calibrating on the ground before a hop
       _ => (mode, Hud.text),

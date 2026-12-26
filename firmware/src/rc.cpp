@@ -80,6 +80,7 @@ static const char *MANIFEST =
     "\"controls\":["
     "{\"id\":\"takeoff\",\"label\":\"Hop\",\"kind\":\"tap\"},"
     "{\"id\":\"land\",\"label\":\"Land\",\"kind\":\"tap\",\"style\":\"warn\"},"
+    "{\"id\":\"roll\",\"label\":\"Roll\",\"kind\":\"tap\"},"
     "{\"id\":\"kill\",\"label\":\"Kill\",\"kind\":\"hold\",\"style\":\"danger\"}]}";
 
 void link_log(char level, const char *fmt, ...) {

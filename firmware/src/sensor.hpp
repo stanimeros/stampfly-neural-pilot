@@ -116,6 +116,7 @@ static inline void prof_mark(int i, uint32_t t0) {
 }
 void sensor_reset_offset(void);
 void sensor_calc_offset_avarage(void);
+float sensor_resume(float raw, float z, float climb);  // height sensor back after a trick: returns what to add to its readings
 void ahrs_reset(void);
 void ahrs_set_gain(float beta);  // changes the gain now, keeps the current attitude
 uint8_t scan_i2c(void);
