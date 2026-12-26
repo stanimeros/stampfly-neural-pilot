@@ -37,7 +37,7 @@ nn/train.sh hawk 1       # recipe, seed; about an hour or more with a GPU, exams
 It copies the PID, trains, flies the six exams and prints the score. Everything lands in `nn/out/hawk-1/`: the network (`hawk-1.zip`),
 the exams (`accept.txt`), the training log (`train.log`) and the exact packages used (`env.txt`). Then `export` and `nn_core_check` as above.
 
-**`hawk` is the standard recipe**: Condor's, which made the network on the drone, on today's simulator. New ones build on it.
+**`hawk` is the standard recipe**: Condor's on today's simulator; it made the network on the drone. New ones build on it.
 
 | Recipe | Trained on commit | What it does | Scores (our PID 0.70) |
 |---|---|---|---|
@@ -60,10 +60,10 @@ Birds in alphabetical order, oldest first; the number is the seed. Older commits
 
 | Name | Was | |
 |---|---|---|
-| Condor-1, -2, -3 | p26 | recipe `condor`; Condor-1 is on the drone |
+| Condor-1, -2, -3 | p26 | recipe `condor`; Condor-1 was on the drone until firmware 0.11.22 |
 | Eagle-1, -2 | p28 | recipe `eagle` |
 | Falcon-1 | | Condor with a new reward: stages weighed by what they add to the score, points for milestones, the delay ramped in slowly. Commit `df1d3db`. Lost its height in mid-air; without the stage weights it kept its height but scored the same 0.77. Not kept |
-| Hawk-1 | | recipe `hawk`, not flown yet |
+| Hawk-1 | | recipe `hawk`; on the drone from firmware 0.11.23, flown for real |
 | Ibis-1 | | recipe `ibis`, not flown yet |
 
 The next recipe starts with J. Only networks that can be trained again are listed: Albatross (p20), Buzzard (p22), Dove (p27) and Goshawk, in
@@ -83,8 +83,8 @@ under 0.90), no more crashes, and nothing one would notice in flight (`verdict`)
 
 | | take-off | hold | move | landing | crashes | **total** | exam |
 |---|---|---|---|---|---|---|---|
-| **Condor-1** (on the drone) | 0.79 | 0.88 | 0.81 | 0.89 | 0.85 | **0.85** | pass |
-| **Hawk-1** | 0.78 | 0.86 | 0.82 | 0.92 | 0.87 | **0.85** | pass |
+| **Condor-1** | 0.79 | 0.88 | 0.81 | 0.89 | 0.85 | **0.85** | pass |
+| **Hawk-1** (on the drone) | 0.78 | 0.86 | 0.82 | 0.92 | 0.87 | **0.85** | pass |
 | Eagle-2 | 0.84 | 0.89 | 0.81 | 0.84 | 0.86 | **0.85** | pass |
 | **Ibis-1** | 0.82 | 0.87 | 0.79 | 0.86 | 0.84 | **0.84** | pass |
 | Condor-2 | 0.82 | 0.85 | 0.74 | 0.76 | 0.85 | **0.81** | fail |
