@@ -1,62 +1,43 @@
 # stampfly-neural-pilot
 
-A neural network that flies a [M5Stack StampFly](https://github.com/m5stack/M5StampFly) (a 37 g quadcopter) from a phone app, in
-place of its PID controller. It starts as a copy of the PID and learns to fly better in a simulator (reinforcement learning, PPO).
-The PID stays on board: it takes over and lands if the network gets into trouble.
+**Teaching a small drone to fly better by itself.**
 
-```
-phone app ──BLE──▶ drone: PID or network ──▶ 4 motors
-                     │                 ▲
-                     └─ flight logs ──▶ simulator ──▶ PPO training
-```
+We took a [StampFly](https://github.com/m5stack/M5StampFly), a 37 g drone, tuned its controller, and then trained a neural network to fly it
+better.
 
-## Status
-The network on the drone, **Condor-1**, was trained from zero and flies the real drone from take-off to landing.
+![Stock PID, score 0; tuned PID, 0.70; network trained with PPO, 0.85; 1 is the goal](docs/story.svg)
 
-In the simulator, **0 = the stock drone, 1 = our goal**:
+1. **Stock PID.** The controller the drone comes with. It flies, but not well.
+2. **Tuned PID.** We tuned it for our drone. Much better, but it is a fixed formula: it never learns.
+3. **Network + PPO.** The network starts as a copy of the tuned PID, then practises in a simulator until it flies better.
 
-| | Stock drone | Our PID | Condor-1 |
-|---|---|---|---|
-| **Score** | 0 | 0.65 | **0.77** |
-| Take-off | 0 | 0.73 | 0.74 |
-| Holding its place | 0 | 0.77 | 0.82 |
-| Moving | 0 | 0.70 | 0.73 |
-| Landing | 0 | 0.22 | 0.66 |
-| Crashes | 0 | 0.81 | 0.92 |
+## Why PPO?
+Nobody can tell a network the right motor power for every moment. We can only say how good a flight was. PPO learns from exactly that:
+**try, get points, do more of what worked**.
 
-How it is measured, and all networks: [nn/README.md](nn/README.md#the-score).
+It practises in a simulator made to behave like our drone, where crashes cost nothing.
 
-Whether it beats the PID on the real drone is not measured yet.
+## How it works
+![Copy the PID, practise in the simulator, pass the exam, fly the drone, use its flight logs to improve the simulator](docs/how-it-works.svg)
 
-**Next:** the same real flights with the PID and the network, then better networks.
-**Later:** commands like "1 m forward, turn left", then tasks by itself, like mapping a room.
+## Where we are
+- The network flies the real drone, from take-off to landing.
+- In the simulator it beats our tuned PID, most of all in landing softly.
+- **Next:** the same real flights with both, to see if it is better in the real world too.
+- **Later:** commands like "1 m forward, turn left", then small tasks by itself.
 
-## Use it
-Python, from the repo root:
-
-```
-uv venv .venv --python 3.12
-CFLAGS="-Dfdopen=fdopen" uv pip install --python .venv/bin/python -r requirements.txt
-
-nn/train.sh condor 1                     # train a network from zero and score it
-.venv/bin/python tools/pull_blackbox.py  # get the flight logs over WiFi
-```
-
-Putting a network on the drone: [nn/README.md](nn/README.md). Building and flashing: [firmware/README.md](firmware/README.md).
-
+## Look inside
 | Folder | What |
 |---|---|
-| [`app/`](app/) | Flutter app: sticks, Hop / Land / Kill, live numbers |
+| [`app/`](app/) | The phone app |
 | [`firmware/`](firmware/) | What runs on the drone |
-| [`sim/`](sim/) | The simulator, fitted to real flights |
-| [`pid/`](pid/) | The drone's PID in Python, the one to beat |
-| [`nn/`](nn/) | Training, scores of all networks, export to the drone |
-| [`tools/`](tools/) | Flight logs and firmware updates over WiFi |
-| [`docs/`](docs/) | App protocol, thrust test, [what we changed in the original PID](docs/tuned-pid.md) |
+| [`sim/`](sim/) | The simulator |
+| [`pid/`](pid/) | The tuned PID |
+| [`nn/`](nn/) | The network: how to train it, all scores |
+| [`tools/`](tools/) | Flight logs and updates over WiFi |
+| [`docs/`](docs/) | More details, like [what we tuned](docs/tuned-pid.md) |
 
-## Safety
-Test with the props off first, then on a short tether. **Kill** in the app cuts the motors. The drone lands by itself when it loses the
-app, the battery is low or it flies too high.
+**Safety:** test with the props off first, then on a short tether. **Kill** in the app stops the motors.
 
 ## Credits
 Firmware based on [M5StampFly](https://github.com/m5stack/M5StampFly) (MIT, Kouhei Ito and M5Stack). Floor sensor from

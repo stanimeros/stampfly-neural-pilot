@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500" width="1000" height="500" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">How the network learns to fly</title>
+<desc id="d">The network copies the PID, practises in the simulator, takes an exam and, if it passes, flies the drone. Flight logs make the simulator more like the real drone.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#57606a"/></marker></defs>
+<rect x="1" y="1" width="998" height="498" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<text x="40" y="42" font-size="16" fill="#0969da" font-weight="700" text-anchor="start">On the computer</text>
+<rect x="40" y="80" width="270" height="130" rx="12" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+<circle cx="175.0" cy="80" r="16" fill="#0969da"/><text x="175.0" y="86" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">1</text>
+<text x="175.0" y="128" font-size="19" fill="#1f2328" font-weight="700" text-anchor="middle">Copy the PID</text>
+<text x="175.0" y="156" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">The network starts by flying</text>
+<text x="175.0" y="177" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">like the normal controller</text>
+<rect x="365" y="80" width="270" height="130" rx="12" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+<circle cx="500.0" cy="80" r="16" fill="#0969da"/><text x="500.0" y="86" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">2</text>
+<text x="500.0" y="128" font-size="19" fill="#1f2328" font-weight="700" text-anchor="middle">Practise</text>
+<text x="500.0" y="156" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">50 million steps in the simulator:</text>
+<text x="500.0" y="177" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">good flying earns points</text>
+<rect x="690" y="80" width="270" height="130" rx="12" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+<circle cx="825.0" cy="80" r="16" fill="#0969da"/><text x="825.0" y="86" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">3</text>
+<text x="825.0" y="128" font-size="19" fill="#1f2328" font-weight="700" text-anchor="middle">Exam</text>
+<text x="825.0" y="156" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">4,608 new flights.</text>
+<text x="825.0" y="177" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">It must beat the PID</text>
+<path d="M310 145H361" fill="none" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+<path d="M635 145H686" fill="none" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+<path d="M40 250H960" stroke="#d0d7de" stroke-dasharray="6 6"/>
+<text x="40" y="282" font-size="16" fill="#1a7f37" font-weight="700" text-anchor="start">In the real world</text>
+<rect x="690" y="325" width="270" height="130" rx="12" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+<circle cx="825.0" cy="325" r="16" fill="#1a7f37"/><text x="825.0" y="331" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">4</text>
+<text x="825.0" y="373" font-size="19" fill="#1f2328" font-weight="700" text-anchor="middle">Fly the drone</text>
+<text x="825.0" y="401" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">The network drives the 4 motors.</text>
+<text x="825.0" y="422" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">The PID lands it if needed</text>
+<rect x="365" y="325" width="270" height="130" rx="12" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+<circle cx="500.0" cy="325" r="16" fill="#1a7f37"/><text x="500.0" y="331" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">5</text>
+<text x="500.0" y="373" font-size="19" fill="#1f2328" font-weight="700" text-anchor="middle">Flight logs</text>
+<text x="500.0" y="401" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">What the real drone did,</text>
+<text x="500.0" y="422" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">saved on every flight</text>
+<rect x="40" y="325" width="270" height="130" rx="12" fill="#f6f8fa" stroke="#57606a" stroke-width="1.5"/>
+<text x="175.0" y="373" font-size="19" fill="#1f2328" font-weight="700" text-anchor="middle">Phone app</text>
+<text x="175.0" y="401" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">Sticks, land and</text>
+<text x="175.0" y="422" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">emergency stop</text>
+<path d="M825 210V305" fill="none" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+<text x="838" y="240" font-size="14" fill="#57606a" font-weight="400" text-anchor="start">passed</text>
+<path d="M690 390H639" fill="none" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+<path d="M500 309V214" fill="none" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+<text x="513" y="240" font-size="14" fill="#57606a" font-weight="400" text-anchor="start">make the simulator more real</text>
+<path d="M175 455V478H825V459" fill="none" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+<text x="270" y="472" font-size="14" fill="#57606a" font-weight="400" text-anchor="middle">Bluetooth</text>
+</svg>

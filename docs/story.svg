@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 400" width="1000" height="400" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">From the stock drone to a trained network</title>
+<desc id="d">Score in the simulator: the stock PID 0, the PID tuned for our drone 0.70, the network trained with PPO 0.85. 1 is the goal.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#57606a"/></marker></defs>
+<rect x="1" y="1" width="998" height="398" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<rect x="40" y="50" width="270" height="140" rx="12" fill="#f6f8fa" stroke="#57606a" stroke-width="1.5"/><circle cx="175" cy="50" r="16" fill="#57606a"/>
+<text x="175" y="56" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">1</text>
+<text x="175" y="102" font-size="20" fill="#1f2328" font-weight="700" text-anchor="middle">Stock PID</text>
+<text x="175" y="132" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">The controller the drone</text>
+<text x="175" y="153" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">comes with</text>
+<text x="175" y="262" font-size="40" fill="#57606a" font-weight="700" text-anchor="middle">0</text>
+<rect x="40" y="284" width="270" height="16" rx="8" fill="#eaeef2"/>
+<text x="40" y="322" font-size="13" fill="#57606a" font-weight="400" text-anchor="start">0</text>
+<text x="310" y="322" font-size="13" fill="#57606a" font-weight="400" text-anchor="end">1 = goal</text>
+<rect x="365" y="50" width="270" height="140" rx="12" fill="#fff8c5" stroke="#9a6700" stroke-width="1.5"/><circle cx="500" cy="50" r="16" fill="#9a6700"/>
+<text x="500" y="56" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">2</text>
+<text x="500" y="102" font-size="20" fill="#1f2328" font-weight="700" text-anchor="middle">Tuned PID</text>
+<text x="500" y="132" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">We tuned it for our drone,</text>
+<text x="500" y="153" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">using its flight logs</text>
+<text x="500" y="262" font-size="40" fill="#9a6700" font-weight="700" text-anchor="middle">0.70</text>
+<rect x="365" y="284" width="270" height="16" rx="8" fill="#eaeef2"/>
+<rect x="365" y="284" width="189" height="16" rx="8" fill="#9a6700"/>
+<text x="365" y="322" font-size="13" fill="#57606a" font-weight="400" text-anchor="start">0</text>
+<text x="635" y="322" font-size="13" fill="#57606a" font-weight="400" text-anchor="end">1 = goal</text>
+<rect x="690" y="50" width="270" height="140" rx="12" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/><circle cx="825" cy="50" r="16" fill="#0969da"/>
+<text x="825" y="56" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle">3</text>
+<text x="825" y="102" font-size="20" fill="#1f2328" font-weight="700" text-anchor="middle">Network + PPO</text>
+<text x="825" y="132" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">Copies the tuned PID, then learns</text>
+<text x="825" y="153" font-size="15" fill="#57606a" font-weight="400" text-anchor="middle">to fly better in the simulator</text>
+<text x="825" y="262" font-size="40" fill="#0969da" font-weight="700" text-anchor="middle">0.85</text>
+<rect x="690" y="284" width="270" height="16" rx="8" fill="#eaeef2"/>
+<rect x="690" y="284" width="230" height="16" rx="8" fill="#0969da"/>
+<text x="690" y="322" font-size="13" fill="#57606a" font-weight="400" text-anchor="start">0</text>
+<text x="960" y="322" font-size="13" fill="#57606a" font-weight="400" text-anchor="end">1 = goal</text>
+<path d="M310 120H361" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+<path d="M635 120H686" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+<text x="500" y="368" font-size="15" fill="#1f2328" font-weight="600" text-anchor="middle">Score in the simulator: take-off, holding its place, moving, landing and crashes</text>
+</svg>

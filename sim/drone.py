@@ -215,8 +215,6 @@ class Sim3D(height.Sim):
         # the fitted DELAY_LOOPS, plus delay_range = (lo, hi) loops more per drone, set by whoever runs the sim (default none)
         self.blind[m] = self.rng.uniform(*BLIND, k) if self.randomize else np.mean(BLIND)
         lo, hi = getattr(self, "delay_range", (0, 0))
-        if hi % 1:  # between two whole numbers: that share of the drones gets the larger one (training ramps it in)
-            hi = np.floor(hi).astype(int) + (self.rng.random(k) < hi % 1)
         self.delay[m] = DELAY_LOOPS + self.rng.integers(lo, hi + 1, k)
         lo, hi = getattr(self, "lag_range", (0.0, 0.0))
         extra = np.round(self.rng.uniform(lo, hi, k) * LOOP_HZ) if hi > 0 else np.zeros(k)
